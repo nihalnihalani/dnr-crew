@@ -1,0 +1,25 @@
+{
+  "name": "dnr-crew",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Kiro Crew bot for DNR (Do Not Resurrect): runs the DNR crossing check on every pull request, posts the dnr check run and handles /dnr allow overrides",
+  "license": "MIT",
+  "type": "module",
+  "packageManager": "pnpm@10.23.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "lint:workflows": "actionlint .github/workflows/*.yml"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "tsup": "9.0.0",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2",
+    "yaml": "2.8.1"
+  }
+}
