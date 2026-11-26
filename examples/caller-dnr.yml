@@ -3,14 +3,12 @@
 name: dnr
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, edited]
   issue_comment:
     types: [created]
+# The dnr-bot App posts every check and comment; the caller's GITHUB_TOKEN only reads.
 permissions:
   contents: read
-  checks: write
-  pull-requests: write
-  issues: write
 jobs:
   dnr-scan:
     uses: OWNER/dnr-crew/.github/workflows/dnr.yml@v1
