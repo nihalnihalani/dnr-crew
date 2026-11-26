@@ -7,7 +7,7 @@ import {
   parseAllow,
   protectedPathRejection,
 } from '../src/rules';
-import { ALICE, BOB, BOT, CREW, CREW_USER, OTHER_APP_BOT, READER } from './fakes';
+import { ADMIN as ALICE, BOT, CREW_BOT as CREW, CREW_USER, OTHER_APP_BOT, READER, WRITER as BOB } from './rest';
 
 const policy = { botLogin: BOT.login, automationLogins: ['crew-runner'] };
 

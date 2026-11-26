@@ -9,7 +9,10 @@ import {
   signGrant,
   verifyGrant,
 } from '../src/grant';
-import { HMAC, REPO } from './fakes';
+import { randomBytes } from 'node:crypto';
+
+const HMAC = randomBytes(32).toString('hex');
+const REPO = 'alice/django-demo-crew';
 
 const payload = (over: Partial<GrantPayload> = {}): GrantPayload => ({
   v: 1,

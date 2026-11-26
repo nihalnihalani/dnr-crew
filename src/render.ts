@@ -1,5 +1,5 @@
 /** Check-run output and the status comment (plan §12.5 Output). */
-import type { BotConfig, Match, ScanResult } from './bot';
+import type { BotConfig, Evaluation, Match } from './decide';
 import { ORDERS_DIR } from './orders';
 
 export const STATUS_MARKER = '<!-- dnr:status -->';
@@ -35,7 +35,7 @@ export function playgroundUrl(cfg: BotConfig, baseSha: string, id: string): stri
   return `${pg}/orders/view?src=${encodeURIComponent(rawOrderUrl(cfg, baseSha, id))}`;
 }
 
-function linksOf(m: Match, r: ScanResult, cfg: BotConfig): string[] {
+function linksOf(m: Match, r: Evaluation, cfg: BotConfig): string[] {
   const o = m.order;
   const out: string[] = [];
   if (o) {
@@ -49,31 +49,31 @@ function linksOf(m: Match, r: ScanResult, cfg: BotConfig): string[] {
     if (revert) out.push(`[revert](${revert})`);
     for (const t of o.tickets) out.push(`[ticket ${inert(t.id)}](${t.url})`);
   }
-  out.push(`[order file at ${r.pr.base.sha.slice(0, 10)}](${orderFileUrl(cfg, r.pr.base.sha, m.order_id)})`);
-  const pg = playgroundUrl(cfg, r.pr.base.sha, m.order_id);
+  out.push(`[order file at ${r.scan.baseSha.slice(0, 10)}](${orderFileUrl(cfg, r.scan.baseSha, m.order_id)})`);
+  const pg = playgroundUrl(cfg, r.scan.baseSha, m.order_id);
   if (pg) out.push(`[view in the DNR Playground](${pg})`);
   return out;
 }
 
-export function renderCheck(r: ScanResult, cfg: BotConfig): { title: string; summary: string; text?: string } {
+export function renderCheck(r: Evaluation, cfg: BotConfig): { title: string; summary: string; text?: string } {
   const blocked = r.matches.filter((m) => !m.grant);
   const allowed = r.matches.filter((m) => m.grant);
   const pathFail = r.protectedChanged.length > 0 && r.protectedRejection !== null;
   let title: string;
-  if (r.error) title = 'DNR could not complete the scan';
+  if (r.scan.error) title = 'DNR could not complete the scan';
   else if (pathFail) title = 'Changes .github/** or .dnr/** without a write-access human author';
   else if (blocked.length)
-    title = `${r.mode === 'warn-only' ? 'Advisory: re-applies' : 'Re-applies'} ${blocked.length === 1 ? 'a reverted change' : `${blocked.length} reverted changes`}: ${blocked.map((m) => m.order_id).join(', ')}`;
+    title = `${r.scan.mode === 'warn-only' ? 'Advisory: re-applies' : 'Re-applies'} ${blocked.length === 1 ? 'a reverted change' : `${blocked.length} reverted changes`}: ${blocked.map((m) => m.order_id).join(', ')}`;
   else if (allowed.length) title = `Allowed by override: ${allowed.map((m) => m.order_id).join(', ')}`;
   else title = 'No reverted change re-applied';
 
   const lines: string[] = [];
   lines.push(
-    `Mode \`${r.mode}\` (from \`.dnr/config.json\` at base ${r.pr.base.sha.slice(0, 10)}). Orders from the base ref. Checked ${r.commitsChecked} of ${r.commitsTotal} commit(s) in \`${r.mergeBase.slice(0, 10)}..${r.pr.head.sha.slice(0, 10)}\` plus the whole range.`,
+    `Mode \`${r.scan.mode}\` (from \`.dnr/config.json\` at base ${r.scan.baseSha.slice(0, 10)}). Orders from the base ref. Checked ${r.scan.commitsChecked} of ${r.scan.commitsTotal} commit(s) in \`${r.scan.mergeBase.slice(0, 10)}..${r.scan.headSha.slice(0, 10)}\` plus the whole range.`,
   );
-  if (r.commitsChecked < r.commitsTotal)
-    lines.push(`Only the newest ${r.commitsChecked} commits were checked one by one; the whole-range check covers the rest.`);
-  if (r.error) lines.push('', `Error: ${inert(r.error)}`, '', 'Re-run the job; the check stays failed until a scan completes.');
+  if (r.scan.commitsChecked < r.scan.commitsTotal)
+    lines.push(`Only the newest ${r.scan.commitsChecked} commits were checked one by one; the whole-range check covers the rest.`);
+  if (r.scan.error) lines.push('', `Error: ${inert(r.scan.error)}`, '', 'Re-run the job; the check stays failed until a scan completes.');
   if (pathFail)
     lines.push(
       '',
@@ -85,22 +85,22 @@ export function renderCheck(r: ScanResult, cfg: BotConfig): { title: string; sum
       `- \`${m.order_id}\` ${m.grant ? `allowed by @${m.grant.approver}` : 'matched'} (edit ${m.edit.toFixed(2)}; in ${m.where.join(', ')})${m.order ? `: ${inert(m.order.reason)}` : ' (order file not found at base)'}`,
     );
   }
-  if (r.relanded.length)
-    lines.push('', `Re-landed (already in history before this PR, warn only): ${r.relanded.join(', ')}`);
+  if (r.scan.relanded.length)
+    lines.push('', `Re-landed (already in history before this PR, warn only): ${r.scan.relanded.join(', ')}`);
   return { title, summary: lines.join('\n') };
 }
 
-export function renderStatusComment(r: ScanResult, cfg: BotConfig): string {
+export function renderStatusComment(r: Evaluation, cfg: BotConfig): string {
   const out: string[] = [STATUS_MARKER];
-  const head = r.pr.head.sha.slice(0, 10);
+  const head = r.scan.headSha.slice(0, 10);
   const blocked = r.matches.filter((m) => !m.grant);
   const pathFail = r.protectedChanged.length > 0 && r.protectedRejection !== null;
-  if (r.error) {
-    out.push(`### DNR: the scan did not complete at ${head}`, '', `Error: ${inert(r.error)}`);
+  if (r.scan.error) {
+    out.push(`### DNR: the scan did not complete at ${head}`, '', `Error: ${inert(r.scan.error)}`);
   } else if (!r.matches.length && !pathFail) {
     out.push(`### DNR: no reverted change re-applied at ${head}`);
   } else {
-    const advisory = r.mode === 'warn-only' ? ' (advisory, warn-only mode)' : '';
+    const advisory = r.scan.mode === 'warn-only' ? ' (advisory, warn-only mode)' : '';
     out.push(
       blocked.length
         ? `### DNR: this pull request re-applies ${blocked.length === 1 ? 'a reverted change' : `${blocked.length} reverted changes`}${advisory}`
@@ -132,8 +132,8 @@ export function renderStatusComment(r: ScanResult, cfg: BotConfig): string {
       '',
       `To approve a deliberate re-land, a maintainer with write access who is not the pull request author comments \`/dnr allow ${blocked[0]?.order_id}\` (one order per comment). Comments by bots, GitHub Apps or Crew are ignored.`,
     );
-  if (r.relanded.length)
-    out.push('', `Already re-landed before this pull request (warn only): ${r.relanded.map((x) => `\`${x}\``).join(', ')}.`);
+  if (r.scan.relanded.length)
+    out.push('', `Already re-landed before this pull request (warn only): ${r.scan.relanded.map((x) => `\`${x}\``).join(', ')}.`);
   if (cfg.runUrl) out.push('', `<sub>[Workflow run](${cfg.runUrl})</sub>`);
   return out.join('\n');
 }

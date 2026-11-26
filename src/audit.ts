@@ -23,10 +23,3 @@ export class FileAudit implements AuditLog {
     appendFileSync(this.path, `${JSON.stringify(r)}\n`);
   }
 }
-
-export class MemoryAudit implements AuditLog {
-  readonly records: AuditRecord[] = [];
-  append(r: AuditRecord): void {
-    this.records.push(r);
-  }
-}

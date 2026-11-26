@@ -163,6 +163,136 @@ function grantCovers(g, orderId, headBlobs) {
   return want.every((b, i) => have[i]?.file === b.file && have[i]?.sha256 === b.sha256);
 }
 
+// src/decide.ts
+function policyOf(cfg) {
+  return { botLogin: cfg.botLogin, automationLogins: cfg.automationLogins };
+}
+function isOwnComment(c, cfg) {
+  return sameLogin(c.user.login, cfg.botLogin) && c.user.type === "Bot";
+}
+function readGrants(comments, cfg, pr) {
+  const grants = [];
+  const ignored = [];
+  for (const c of comments) {
+    if (!isOwnComment(c, cfg)) continue;
+    for (const cand of parseGrantComment(c.body)) {
+      const v = verifyGrant(cfg.hmacKey, cand, { repo: cfg.repo, pr });
+      if (v.ok) grants.push({ grant: v.grant, commentId: c.id });
+      else ignored.push({ commentId: c.id, reason: v.reason });
+    }
+  }
+  return { grants, ignored };
+}
+function conclusionOf(e) {
+  if (e.protectedChanged.length && e.protectedRejection) return "failure";
+  const blocking = e.error !== null || e.matches.some((m) => m.grant === null);
+  if (!blocking) return "success";
+  return e.mode === "warn-only" ? "neutral" : "failure";
+}
+function evaluate(scan, pr, cfg) {
+  const now = cfg.now().toISOString();
+  const audit = [];
+  const protectedChanged = protectedPaths(scan.changedPaths);
+  let protectedRejection = null;
+  if (protectedChanged.length)
+    protectedRejection = pr.creatorApp ? `the pull request was opened via the GitHub App ${pr.creatorApp.slug ?? pr.creatorApp.id}` : protectedPathRejection({ author: pr.author, permission: pr.authorPermission, policy: policyOf(cfg) });
+  const { grants, ignored } = readGrants(pr.comments, cfg, pr.number);
+  for (const i of ignored)
+    audit.push({ at: now, kind: "grant_ignored", repo: cfg.repo, pr: pr.number, comment_id: i.commentId, reason: i.reason });
+  const matches = scan.crossings.map((c) => {
+    const m = { ...c, grant: null, grantCommentId: null };
+    if (!c.order) return m;
+    for (const { grant, commentId } of grants) {
+      if (!grantCovers(grant, c.order_id, c.headBlobs)) continue;
+      if (!cfg.allowAuthorOverride && grant.approver_id === pr.author.id) continue;
+      if (!isWriteOrAbove(pr.approverPermissions[grant.approver])) continue;
+      m.grant = grant;
+      m.grantCommentId = commentId;
+      audit.push({
+        at: now,
+        kind: "grant_applied",
+        repo: cfg.repo,
+        pr: pr.number,
+        order_id: c.order_id,
+        actor: grant.approver,
+        comment_id: commentId,
+        head_sha: scan.headSha
+      });
+      break;
+    }
+    return m;
+  });
+  return {
+    scan,
+    prNumber: pr.number,
+    matches,
+    protectedChanged,
+    protectedRejection,
+    conclusion: conclusionOf({ mode: scan.mode, error: scan.error, protectedChanged, protectedRejection, matches }),
+    audit
+  };
+}
+function approversToCheck(comments, cfg, pr) {
+  return [...new Set(readGrants(comments, cfg, pr).grants.map((g) => g.grant.approver))];
+}
+function overrideGate(event, facts, cfg) {
+  const policy = policyOf(cfg);
+  const skip = commentSkipReason(event, policy);
+  if (skip) return { kind: "skip", reason: skip };
+  const comment = event.comment;
+  const parsed = parseAllow(comment.body);
+  if (!parsed) return { kind: "skip", reason: "not a /dnr allow command" };
+  if ("error" in parsed) return { kind: "reject", reason: parsed.error };
+  if (!facts) return { kind: "proceed", orderId: parsed.orderId, comment };
+  if (facts.prState !== "open") return { kind: "reject", reason: "the pull request is not open", orderId: parsed.orderId };
+  const who = overrideRejection({
+    commenter: comment.user,
+    permission: notHumanReason(comment.user, policy) ? "none" : facts.commenterPermission,
+    prAuthor: facts.prAuthor,
+    policy,
+    allowAuthorOverride: cfg.allowAuthorOverride
+  });
+  if (who) return { kind: "reject", reason: who, orderId: parsed.orderId };
+  if (!cfg.hmacKey)
+    return {
+      kind: "reject",
+      reason: "this run has no grant key (DNR_GRANT_HMAC_KEY in the dnr-grants environment)",
+      orderId: parsed.orderId
+    };
+  return { kind: "proceed", orderId: parsed.orderId, comment };
+}
+function grantFor(ev, orderId, comment, cfg) {
+  if (ev.scan.error) return { kind: "reject", reason: `the scan failed, so nothing was granted: ${ev.scan.error.slice(0, 200)}` };
+  const m = ev.matches.find((x) => x.order_id === orderId);
+  if (!m || !m.order)
+    return {
+      kind: "reject",
+      reason: `\`${orderId}\` is not matched by this pull request at ${ev.scan.headSha.slice(0, 10)}; nothing to allow`
+    };
+  if (m.grant) return { kind: "already", grant: m.grant };
+  return {
+    kind: "grant",
+    grant: signGrant(cfg.hmacKey, {
+      v: 1,
+      repo: cfg.repo,
+      pr: ev.prNumber,
+      order_id: orderId,
+      blobs: m.headBlobs,
+      approver: comment.user.login,
+      approver_id: comment.user.id,
+      comment_id: comment.id,
+      head_sha: ev.scan.headSha,
+      at: cfg.now().toISOString()
+    })
+  };
+}
+function rejectionReply(commentId, reason) {
+  return `**DNR override not applied** (comment ${commentId}): ${reason}`;
+}
+function notHumanFor(user, cfg) {
+  return notHumanReason(user, policyOf(cfg)) !== null;
+}
+
 // src/orders.ts
 var ORDERS_DIR = ".dnr/orders";
 var CONFIG_FILE = ".dnr/config.json";
@@ -237,8 +367,8 @@ function linksOf(m, r, cfg) {
     if (revert) out.push(`[revert](${revert})`);
     for (const t of o.tickets) out.push(`[ticket ${inert(t.id)}](${t.url})`);
   }
-  out.push(`[order file at ${r.pr.base.sha.slice(0, 10)}](${orderFileUrl(cfg, r.pr.base.sha, m.order_id)})`);
-  const pg = playgroundUrl(cfg, r.pr.base.sha, m.order_id);
+  out.push(`[order file at ${r.scan.baseSha.slice(0, 10)}](${orderFileUrl(cfg, r.scan.baseSha, m.order_id)})`);
+  const pg = playgroundUrl(cfg, r.scan.baseSha, m.order_id);
   if (pg) out.push(`[view in the DNR Playground](${pg})`);
   return out;
 }
@@ -247,19 +377,19 @@ function renderCheck(r, cfg) {
   const allowed = r.matches.filter((m) => m.grant);
   const pathFail = r.protectedChanged.length > 0 && r.protectedRejection !== null;
   let title;
-  if (r.error) title = "DNR could not complete the scan";
+  if (r.scan.error) title = "DNR could not complete the scan";
   else if (pathFail) title = "Changes .github/** or .dnr/** without a write-access human author";
   else if (blocked.length)
-    title = `${r.mode === "warn-only" ? "Advisory: re-applies" : "Re-applies"} ${blocked.length === 1 ? "a reverted change" : `${blocked.length} reverted changes`}: ${blocked.map((m) => m.order_id).join(", ")}`;
+    title = `${r.scan.mode === "warn-only" ? "Advisory: re-applies" : "Re-applies"} ${blocked.length === 1 ? "a reverted change" : `${blocked.length} reverted changes`}: ${blocked.map((m) => m.order_id).join(", ")}`;
   else if (allowed.length) title = `Allowed by override: ${allowed.map((m) => m.order_id).join(", ")}`;
   else title = "No reverted change re-applied";
   const lines = [];
   lines.push(
-    `Mode \`${r.mode}\` (from \`.dnr/config.json\` at base ${r.pr.base.sha.slice(0, 10)}). Orders from the base ref. Checked ${r.commitsChecked} of ${r.commitsTotal} commit(s) in \`${r.mergeBase.slice(0, 10)}..${r.pr.head.sha.slice(0, 10)}\` plus the whole range.`
+    `Mode \`${r.scan.mode}\` (from \`.dnr/config.json\` at base ${r.scan.baseSha.slice(0, 10)}). Orders from the base ref. Checked ${r.scan.commitsChecked} of ${r.scan.commitsTotal} commit(s) in \`${r.scan.mergeBase.slice(0, 10)}..${r.scan.headSha.slice(0, 10)}\` plus the whole range.`
   );
-  if (r.commitsChecked < r.commitsTotal)
-    lines.push(`Only the newest ${r.commitsChecked} commits were checked one by one; the whole-range check covers the rest.`);
-  if (r.error) lines.push("", `Error: ${inert(r.error)}`, "", "Re-run the job; the check stays failed until a scan completes.");
+  if (r.scan.commitsChecked < r.scan.commitsTotal)
+    lines.push(`Only the newest ${r.scan.commitsChecked} commits were checked one by one; the whole-range check covers the rest.`);
+  if (r.scan.error) lines.push("", `Error: ${inert(r.scan.error)}`, "", "Re-run the job; the check stays failed until a scan completes.");
   if (pathFail)
     lines.push(
       "",
@@ -271,21 +401,21 @@ function renderCheck(r, cfg) {
       `- \`${m.order_id}\` ${m.grant ? `allowed by @${m.grant.approver}` : "matched"} (edit ${m.edit.toFixed(2)}; in ${m.where.join(", ")})${m.order ? `: ${inert(m.order.reason)}` : " (order file not found at base)"}`
     );
   }
-  if (r.relanded.length)
-    lines.push("", `Re-landed (already in history before this PR, warn only): ${r.relanded.join(", ")}`);
+  if (r.scan.relanded.length)
+    lines.push("", `Re-landed (already in history before this PR, warn only): ${r.scan.relanded.join(", ")}`);
   return { title, summary: lines.join("\n") };
 }
 function renderStatusComment(r, cfg) {
   const out = [STATUS_MARKER];
-  const head = r.pr.head.sha.slice(0, 10);
+  const head = r.scan.headSha.slice(0, 10);
   const blocked = r.matches.filter((m) => !m.grant);
   const pathFail = r.protectedChanged.length > 0 && r.protectedRejection !== null;
-  if (r.error) {
-    out.push(`### DNR: the scan did not complete at ${head}`, "", `Error: ${inert(r.error)}`);
+  if (r.scan.error) {
+    out.push(`### DNR: the scan did not complete at ${head}`, "", `Error: ${inert(r.scan.error)}`);
   } else if (!r.matches.length && !pathFail) {
     out.push(`### DNR: no reverted change re-applied at ${head}`);
   } else {
-    const advisory = r.mode === "warn-only" ? " (advisory, warn-only mode)" : "";
+    const advisory = r.scan.mode === "warn-only" ? " (advisory, warn-only mode)" : "";
     out.push(
       blocked.length ? `### DNR: this pull request re-applies ${blocked.length === 1 ? "a reverted change" : `${blocked.length} reverted changes`}${advisory}` : pathFail ? "### DNR: protected paths changed" : `### DNR: matched orders are allowed by override at ${head}`
     );
@@ -313,255 +443,182 @@ function renderStatusComment(r, cfg) {
       "",
       `To approve a deliberate re-land, a maintainer with write access who is not the pull request author comments \`/dnr allow ${blocked[0]?.order_id}\` (one order per comment). Comments by bots, GitHub Apps or Crew are ignored.`
     );
-  if (r.relanded.length)
-    out.push("", `Already re-landed before this pull request (warn only): ${r.relanded.map((x) => `\`${x}\``).join(", ")}.`);
+  if (r.scan.relanded.length)
+    out.push("", `Already re-landed before this pull request (warn only): ${r.scan.relanded.map((x) => `\`${x}\``).join(", ")}.`);
   if (cfg.runUrl) out.push("", `<sub>[Workflow run](${cfg.runUrl})</sub>`);
   return out.join("\n");
 }
 
-// src/bot.ts
-function policyOf(cfg) {
-  return { botLogin: cfg.botLogin, automationLogins: cfg.automationLogins };
-}
-function isOwnComment(c, cfg) {
-  return sameLogin(c.user.login, cfg.botLogin) && c.user.type === "Bot";
-}
-function loadGrants(comments, cfg, pr, audit) {
-  const out = [];
-  for (const c of comments) {
-    if (!isOwnComment(c, cfg)) continue;
-    for (const cand of parseGrantComment(c.body)) {
-      const v = verifyGrant(cfg.hmacKey, cand, { repo: cfg.repo, pr });
-      if (v.ok) out.push({ grant: v.grant, commentId: c.id });
-      else
-        audit?.append({
-          at: cfg.now().toISOString(),
-          kind: "grant_ignored",
-          repo: cfg.repo,
-          pr,
-          comment_id: c.id,
-          reason: v.reason
-        });
-    }
-  }
-  return out;
-}
-function decide(input) {
-  const blocking = input.error !== null || input.matches.some((m) => m.grant === null);
-  if (input.protectedChanged.length && input.protectedRejection) return "failure";
-  if (!blocking) return "success";
-  return input.mode === "warn-only" ? "neutral" : "failure";
-}
-async function orderBlobs(git, head, order) {
-  const out = [];
-  for (const f of order.files) out.push({ file: f, sha256: await git.blobSha256(head, f) });
-  return out;
-}
-async function scanPull(prNumber, deps, cfg) {
-  const { gh, git, dnr } = deps;
-  const pr = await gh.getPull(prNumber);
-  const base = pr.base.sha;
-  const head = pr.head.sha;
-  let mode = "enforce";
+// src/scan.ts
+async function scanRange(git, dnr, input) {
   const res = {
-    pr,
-    mergeBase: base,
-    mode,
-    commitsChecked: 0,
+    baseSha: input.baseSha,
+    headSha: input.headSha,
+    mergeBase: input.baseSha,
+    mode: "enforce",
     commitsTotal: 0,
-    matches: [],
+    commitsChecked: 0,
+    crossings: [],
     relanded: [],
-    protectedChanged: [],
-    protectedRejection: null,
-    error: null,
-    conclusion: "failure"
+    changedPaths: [],
+    error: null
   };
   try {
-    await git.prepare(base, head, prNumber);
-    mode = modeFromConfig(await git.show(base, CONFIG_FILE));
-    res.mode = mode;
+    const { baseSha: base, headSha: head } = input;
+    await git.prepare(base, head, input.prNumber);
+    res.mode = modeFromConfig(await git.show(base, CONFIG_FILE));
     const mb = await git.mergeBase(base, head);
     res.mergeBase = mb;
-    res.protectedChanged = protectedPaths(await git.changedPaths(mb, head));
-    if (res.protectedChanged.length) {
-      const creatorApp = await gh.getPullCreatorApp(prNumber);
-      if (creatorApp)
-        res.protectedRejection = `the pull request was opened via the GitHub App ${creatorApp.slug ?? creatorApp.id}`;
-      else
-        res.protectedRejection = protectedPathRejection({
-          author: pr.user,
-          permission: notHumanReason(pr.user, policyOf(cfg)) ? "none" : await gh.getPermission(pr.user.login),
-          policy: policyOf(cfg)
-        });
-    }
+    res.changedPaths = await git.changedPaths(mb, head);
     const commits = await git.revList(mb, head);
     res.commitsTotal = commits.length;
-    const checked = commits.length > cfg.maxCommits ? commits.slice(-cfg.maxCommits) : commits;
+    const checked = commits.length > input.maxCommits ? commits.slice(-input.maxCommits) : commits;
     res.commitsChecked = checked.length;
-    const byOrder = /* @__PURE__ */ new Map();
+    const by = /* @__PURE__ */ new Map();
     const relanded = /* @__PURE__ */ new Set();
     const add = (f, where) => {
       if (f.relanded) relanded.add(f.order_id);
       if (!f.crossing) return;
-      const m = byOrder.get(f.order_id) ?? {
+      const c = by.get(f.order_id) ?? {
         order_id: f.order_id,
-        order: null,
         where: [],
         edit: 0,
         qualnames: [],
-        grant: null,
-        grantCommentId: null
+        order: null,
+        headBlobs: []
       };
-      m.where.push(where);
-      m.edit = Math.max(m.edit, f.edit);
-      m.qualnames = [.../* @__PURE__ */ new Set([...m.qualnames, ...f.qualnames])];
-      byOrder.set(f.order_id, m);
+      c.where.push(where);
+      c.edit = Math.max(c.edit, f.edit);
+      c.qualnames = [.../* @__PURE__ */ new Set([...c.qualnames, ...f.qualnames])];
+      by.set(f.order_id, c);
     };
     for (const c of checked) for (const f of await dnr.checkCommit(c)) add(f, c.slice(0, 10));
     if (commits.length > 0) {
       const range = await git.rangeCommit(mb, head);
       for (const f of await dnr.checkCommit(range)) add(f, "range");
     }
-    res.relanded = [...relanded].filter((id) => !byOrder.has(id)).sort();
-    const grants = byOrder.size ? loadGrants(await gh.listComments(prNumber), cfg, prNumber, deps.audit) : [];
-    const permCache = /* @__PURE__ */ new Map();
-    const stillWrite = async (login) => {
-      if (!permCache.has(login)) permCache.set(login, isWriteOrAbove(await gh.getPermission(login)));
-      return permCache.get(login);
-    };
-    for (const m of byOrder.values()) {
-      m.order = parseOrder(m.order_id, await git.show(base, `${ORDERS_DIR}/${m.order_id}.json`));
-      if (!m.order) continue;
-      const blobs = await orderBlobs(git, head, m.order);
-      for (const { grant, commentId } of grants) {
-        if (!grantCovers(grant, m.order_id, blobs)) continue;
-        if (!cfg.allowAuthorOverride && grant.approver_id === pr.user.id) continue;
-        if (!await stillWrite(grant.approver)) continue;
-        m.grant = grant;
-        m.grantCommentId = commentId;
-        deps.audit.append({
-          at: cfg.now().toISOString(),
-          kind: "grant_applied",
-          repo: cfg.repo,
-          pr: prNumber,
-          order_id: m.order_id,
-          actor: grant.approver,
-          comment_id: commentId,
-          head_sha: head
-        });
-        break;
-      }
+    for (const c of by.values()) {
+      c.order = parseOrder(c.order_id, await git.show(base, `${ORDERS_DIR}/${c.order_id}.json`));
+      if (c.order)
+        for (const f of c.order.files) c.headBlobs.push({ file: f, sha256: await git.blobSha256(head, f) });
     }
-    res.matches = [...byOrder.values()].sort((a, b) => a.order_id.localeCompare(b.order_id));
+    res.crossings = [...by.values()].sort((a, b) => a.order_id.localeCompare(b.order_id));
+    res.relanded = [...relanded].filter((id) => !by.has(id)).sort();
   } catch (e) {
     res.error = e instanceof Error ? e.message : String(e);
-    deps.log(`scan error: ${res.error}`);
   }
-  res.conclusion = decide(res);
   return res;
 }
-async function publish(r, deps, cfg) {
-  const check = renderCheck(r, cfg);
+
+// src/bot.ts
+async function evaluatePull(n, deps, cfg) {
+  const pr = await deps.gh.getPull(n);
+  const scan = await scanRange(deps.git, deps.dnr, {
+    baseSha: pr.base.sha,
+    headSha: pr.head.sha,
+    prNumber: n,
+    maxCommits: cfg.maxCommits
+  });
+  if (scan.error) deps.log(`scan error: ${scan.error}`);
+  const comments = await deps.gh.listComments(n);
+  const approverPermissions = {};
+  for (const login of approversToCheck(comments, cfg, n))
+    approverPermissions[login] = await deps.gh.getPermission(login);
+  const ev = evaluate(
+    scan,
+    {
+      number: n,
+      author: pr.user,
+      creatorApp: await deps.gh.getPullCreatorApp(n),
+      authorPermission: notHumanFor(pr.user, cfg) ? "none" : await deps.gh.getPermission(pr.user.login),
+      comments,
+      approverPermissions
+    },
+    cfg
+  );
+  for (const a of ev.audit) deps.audit.append(a);
+  return ev;
+}
+async function publish(ev, deps, cfg) {
+  const check = renderCheck(ev, cfg);
   await deps.gh.createCheckRun({
-    head_sha: r.pr.head.sha,
-    conclusion: r.conclusion,
+    head_sha: ev.scan.headSha,
+    conclusion: ev.conclusion,
     title: check.title,
     summary: check.summary,
-    ...check.text ? { text: check.text } : {},
     ...cfg.runUrl ? { details_url: cfg.runUrl } : {}
   });
-  const comments = await deps.gh.listComments(r.pr.number);
+  const comments = await deps.gh.listComments(ev.prNumber);
   const mine = comments.find((c) => isOwnComment(c, cfg) && c.body.startsWith(STATUS_MARKER));
-  const noisy = r.matches.length > 0 || r.error !== null || r.protectedChanged.length > 0 && r.protectedRejection;
+  const noisy = ev.matches.length > 0 || ev.scan.error !== null || ev.protectedChanged.length > 0 && ev.protectedRejection;
   if (!mine && !noisy) return;
-  const body = renderStatusComment(r, cfg);
+  const body = renderStatusComment(ev, cfg);
   if (mine) {
     if (mine.body !== body) await deps.gh.updateComment(mine.id, body);
-  } else await deps.gh.createComment(r.pr.number, body);
+  } else await deps.gh.createComment(ev.prNumber, body);
 }
-async function handlePullRequest(prNumber, deps, cfg) {
-  const r = await scanPull(prNumber, deps, cfg);
-  await publish(r, deps, cfg);
-  return r;
+async function handlePullRequest(n, deps, cfg) {
+  const ev = await evaluatePull(n, deps, cfg);
+  await publish(ev, deps, cfg);
+  return ev;
 }
 async function handleComment(event, deps, cfg) {
-  const policy = policyOf(cfg);
-  const skip = commentSkipReason(event, policy);
-  if (skip) {
-    deps.log(`skipping comment: ${skip}`);
-    return { kind: "skipped", reason: skip };
+  const pre = overrideGate(event, null, cfg);
+  if (pre.kind === "skip") {
+    deps.log(`skipping comment: ${pre.reason}`);
+    return { kind: "skipped", reason: pre.reason };
   }
   const comment = event.comment;
-  const prNumber = event.issue?.number;
-  const now = cfg.now().toISOString();
-  const reject = async (reason, orderId2) => {
+  const n = event.issue?.number;
+  const reject = async (reason, orderId) => {
     deps.audit.append({
-      at: now,
+      at: cfg.now().toISOString(),
       kind: "override_rejected",
       repo: cfg.repo,
-      pr: prNumber,
+      pr: n,
       actor: comment.user.login,
       comment_id: comment.id,
-      ...orderId2 ? { order_id: orderId2 } : {},
+      ...orderId ? { order_id: orderId } : {},
       reason
     });
-    await deps.gh.createComment(prNumber, `**DNR override not applied** (comment ${comment.id}): ${reason}`);
+    await deps.gh.createComment(n, rejectionReply(comment.id, reason));
     return { kind: "rejected", reason };
   };
-  const parsed = parseAllow(comment.body);
-  if (!parsed) return { kind: "skipped", reason: "not a /dnr allow command" };
-  if ("error" in parsed) return reject(parsed.error);
-  const orderId = parsed.orderId;
-  const pr = await deps.gh.getPull(prNumber);
-  if (pr.state !== "open") return reject("the pull request is not open", orderId);
-  const permission = notHumanReason(comment.user, policy) ? "none" : await deps.gh.getPermission(comment.user.login);
-  const who = overrideRejection({
-    commenter: comment.user,
-    permission,
-    prAuthor: pr.user,
-    policy,
-    allowAuthorOverride: cfg.allowAuthorOverride
-  });
-  if (who) return reject(who, orderId);
-  if (!cfg.hmacKey) return reject("this run has no grant key (DNR_GRANT_HMAC_KEY in the dnr-grants environment)", orderId);
-  const r = await scanPull(prNumber, deps, cfg);
-  if (r.error) {
-    await publish(r, deps, cfg);
-    return reject(`the scan failed, so nothing was granted: ${r.error.slice(0, 200)}`, orderId);
+  if (pre.kind === "reject") return reject(pre.reason, pre.orderId);
+  const pr = await deps.gh.getPull(n);
+  const gate = overrideGate(
+    event,
+    {
+      prState: pr.state,
+      prAuthor: pr.user,
+      commenterPermission: notHumanFor(comment.user, cfg) ? "none" : await deps.gh.getPermission(comment.user.login)
+    },
+    cfg
+  );
+  if (gate.kind === "skip") return { kind: "skipped", reason: gate.reason };
+  if (gate.kind === "reject") return reject(gate.reason, gate.orderId);
+  const ev = await evaluatePull(n, deps, cfg);
+  const g = grantFor(ev, gate.orderId, comment, cfg);
+  if (g.kind === "reject") {
+    await publish(ev, deps, cfg);
+    return reject(g.reason, gate.orderId);
   }
-  const m = r.matches.find((x) => x.order_id === orderId);
-  if (!m || !m.order)
-    return reject(`\`${orderId}\` is not matched by this pull request at ${r.pr.head.sha.slice(0, 10)}; nothing to allow`, orderId);
-  if (m.grant) {
-    await publish(r, deps, cfg);
-    return { kind: "granted", grant: m.grant, result: r };
+  if (g.kind === "grant") {
+    await deps.gh.createComment(n, grantCommentBody(g.grant));
+    deps.audit.append({
+      at: cfg.now().toISOString(),
+      kind: "grant_created",
+      repo: cfg.repo,
+      pr: n,
+      order_id: gate.orderId,
+      actor: comment.user.login,
+      comment_id: comment.id,
+      head_sha: ev.scan.headSha
+    });
   }
-  const grant = signGrant(cfg.hmacKey, {
-    v: 1,
-    repo: cfg.repo,
-    pr: prNumber,
-    order_id: orderId,
-    blobs: await orderBlobs(deps.git, r.pr.head.sha, m.order),
-    approver: comment.user.login,
-    approver_id: comment.user.id,
-    comment_id: comment.id,
-    head_sha: r.pr.head.sha,
-    at: now
-  });
-  await deps.gh.createComment(prNumber, grantCommentBody(grant));
-  deps.audit.append({
-    at: now,
-    kind: "grant_created",
-    repo: cfg.repo,
-    pr: prNumber,
-    order_id: orderId,
-    actor: comment.user.login,
-    comment_id: comment.id,
-    head_sha: r.pr.head.sha
-  });
-  const after = await scanPull(prNumber, deps, cfg);
+  const after = await evaluatePull(n, deps, cfg);
   await publish(after, deps, cfg);
-  return { kind: "granted", grant, result: after };
+  return { kind: "granted", evaluation: after };
 }
 
 // src/dnr.ts
@@ -843,13 +900,13 @@ async function main(env = process.env) {
   const event = JSON.parse(readFileSync(need(env, "GITHUB_EVENT_PATH"), "utf8"));
   if (name === "pull_request_target") {
     const r = await handlePullRequest(Number(event.pull_request?.number), deps, cfg);
-    deps.log(`PR #${r.pr.number} at ${r.pr.head.sha.slice(0, 10)}: ${r.conclusion}`);
-    return r.error ? 1 : 0;
+    deps.log(`PR #${r.prNumber} at ${r.scan.headSha.slice(0, 10)}: ${r.conclusion}`);
+    return r.scan.error ? 1 : 0;
   }
   if (name === "issue_comment") {
     const o = await handleComment(event, deps, cfg);
     deps.log(`comment: ${o.kind}${"reason" in o ? ` (${o.reason})` : ""}`);
-    return o.kind === "granted" && o.result.error ? 1 : 0;
+    return o.kind === "granted" && o.evaluation.scan.error ? 1 : 0;
   }
   deps.log(`ignoring event ${name}`);
   return 0;

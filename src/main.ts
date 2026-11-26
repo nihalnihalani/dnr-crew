@@ -5,7 +5,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { FileAudit } from './audit';
-import { type BotConfig, type Deps, handleComment, handlePullRequest } from './bot';
+import { type Deps, handleComment, handlePullRequest } from './bot';
+import type { BotConfig } from './decide';
 import { CliDnr } from './dnr';
 import { CliGit } from './git';
 import { RestGitHub } from './github';
@@ -52,13 +53,13 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
   const event = JSON.parse(readFileSync(need(env, 'GITHUB_EVENT_PATH'), 'utf8'));
   if (name === 'pull_request_target') {
     const r = await handlePullRequest(Number(event.pull_request?.number), deps, cfg);
-    deps.log(`PR #${r.pr.number} at ${r.pr.head.sha.slice(0, 10)}: ${r.conclusion}`);
-    return r.error ? 1 : 0;
+    deps.log(`PR #${r.prNumber} at ${r.scan.headSha.slice(0, 10)}: ${r.conclusion}`);
+    return r.scan.error ? 1 : 0;
   }
   if (name === 'issue_comment') {
     const o = await handleComment(event, deps, cfg);
     deps.log(`comment: ${o.kind}${'reason' in o ? ` (${o.reason})` : ''}`);
-    return o.kind === 'granted' && o.result.error ? 1 : 0;
+    return o.kind === 'granted' && o.evaluation.scan.error ? 1 : 0;
   }
   deps.log(`ignoring event ${name}`);
   return 0;
