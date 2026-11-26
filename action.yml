@@ -1,0 +1,89 @@
+name: DNR install
+description: Install dnr-guard (from a pinned dnr git SHA, or an exact npm version) and expose the dnr-crew bot
+author: dnr-crew
+branding:
+  icon: shield
+  color: gray-dark
+
+inputs:
+  source:
+    description: "git (build dnr-guard from dnr-sha) or npm (install npm-package@npm-version)"
+    default: git
+  dnr-repo:
+    description: The DNR monorepo on GitHub (owner/name)
+    default: OWNER/dnr
+  dnr-sha:
+    description: Full 40-hex commit of the DNR monorepo to build (pinned; bump deliberately)
+    default: 292e43b9b1ade63f61fd9b26528f67eedfd22a37
+  npm-package:
+    description: npm package name (Phase 13)
+    default: dnr-guard
+  npm-version:
+    description: Exact npm version, required when source is npm
+    default: ""
+  node-version:
+    description: Node.js version (dnr-guard needs Node 24 or later)
+    default: "24"
+
+outputs:
+  dnr-bin:
+    description: Path to the dnr CLI (a cli.js run with node, or the npm bin)
+    value: ${{ steps.git.outputs.bin || steps.npm.outputs.bin }}
+  bot:
+    description: Path to the bundled dnr-crew bot
+    value: ${{ github.action_path }}/dist/bot.js
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    - name: Build dnr-guard from the pinned SHA
+      id: git
+      if: inputs.source == 'git'
+      shell: bash
+      env:
+        DNR_REPO: ${{ inputs.dnr-repo }}
+        DNR_SHA: ${{ inputs.dnr-sha }}
+      run: |
+        set -euo pipefail
+        [[ "$DNR_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "dnr-sha must be a full 40-hex commit" >&2; exit 64; }
+        [[ "$DNR_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "bad dnr-repo" >&2; exit 64; }
+        src="$RUNNER_TEMP/dnr-src"
+        rm -rf "$src" && git init -q "$src"
+        git -C "$src" fetch -q --depth 1 "https://github.com/$DNR_REPO" "$DNR_SHA"
+        git -C "$src" -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
+        test "$(git -C "$src" rev-parse HEAD)" = "$DNR_SHA"
+        npm install -g --silent pnpm@10.23.0
+        (cd "$src" && pnpm install --frozen-lockfile --reporter=silent && pnpm --filter "dnr-guard..." build)
+        bin="$src/packages/cli/dist/cli.js"
+        test -f "$bin"
+        echo "bin=$bin" >> "$GITHUB_OUTPUT"
+
+    - name: Install dnr-guard from npm
+      id: npm
+      if: inputs.source == 'npm'
+      shell: bash
+      env:
+        PKG: ${{ inputs.npm-package }}
+        VERSION: ${{ inputs.npm-version }}
+      run: |
+        set -euo pipefail
+        [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "npm-version must be an exact version" >&2; exit 64; }
+        [[ "$PKG" =~ ^(@[a-z0-9._-]+/)?[a-z0-9._-]+$ ]] || { echo "bad npm-package" >&2; exit 64; }
+        prefix="$RUNNER_TEMP/dnr-npm"
+        npm install --silent --prefix "$prefix" --no-save "$PKG@$VERSION"
+        echo "bin=$prefix/node_modules/.bin/dnr" >> "$GITHUB_OUTPUT"
+
+    - name: Verify the install
+      shell: bash
+      env:
+        BIN: ${{ steps.git.outputs.bin || steps.npm.outputs.bin }}
+        BOT: ${{ github.action_path }}/dist/bot.js
+      run: |
+        set -euo pipefail
+        test -n "$BIN" || { echo "source must be git or npm" >&2; exit 64; }
+        test -f "$BOT"
+        case "$BIN" in *.js) node "$BIN" --version ;; *) "$BIN" --version ;; esac

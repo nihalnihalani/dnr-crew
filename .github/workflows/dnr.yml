@@ -1,0 +1,128 @@
+# DNR reusable workflow (DNR plan §12.5). Called by the two-trigger workflow that `dnr init --crew`
+# writes into the target repo (`pull_request_target` + `issue_comment`).
+#
+# Security model:
+# - Never checks out or runs PR head code. The workspace is the PR's base commit; head commits are
+#   fetched as git objects and read by `dnr check --commit` as data.
+# - Every `dnr` check run and comment is posted by the dnr-bot GitHub App (installation token).
+#   This job is named `dnr-scan`, never `dnr`; branch protection pins `dnr` to the App's app_id.
+# - The App key and the grant HMAC key are secrets of the `dnr-grants` environment, whose
+#   deployment branches are protected branches only, so a workflow added by a PR cannot read them.
+# - GITHUB_TOKEN is reduced to `contents: read` (it only fetches git objects).
+name: dnr (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: Environment that holds DNR_BOT_APP_ID, DNR_BOT_APP_KEY and DNR_GRANT_HMAC_KEY
+        type: string
+        default: dnr-grants
+      crew-identities:
+        description: Comma-separated logins that are Crew or other automation (never count as a human maintainer)
+        type: string
+        default: ""
+      allow-author-override:
+        description: Let the PR author override their own PR (off by default; see README)
+        type: boolean
+        default: false
+      playground-url:
+        description: Hosted DNR Playground base URL (falls back to the DNR_PLAYGROUND_URL repo variable)
+        type: string
+        default: ""
+      max-commits:
+        description: Commits checked one by one (newest first); the whole-range check always runs
+        type: number
+        default: 250
+      dnr-source:
+        description: "How to install dnr-guard: git (pinned SHA) or npm"
+        type: string
+        default: git
+      dnr-version:
+        description: Exact dnr-guard version when dnr-source is npm
+        type: string
+        default: ""
+    secrets:
+      # Normally environment secrets of `dnr-grants`: a job with `environment:` reads those in
+      # preference to anything the caller passes, and the caller's repo has no such repo secrets.
+      DNR_BOT_APP_ID:
+        required: false
+      DNR_BOT_APP_KEY:
+        required: false
+      DNR_GRANT_HMAC_KEY:
+        required: false
+
+permissions: {}
+
+jobs:
+  dnr-scan:
+    name: dnr-scan
+    # pull_request_target: every PR, whatever its author. issue_comment: only `/dnr allow` on a PR,
+    # not from a bot account and not performed via any GitHub App (the bot re-checks all of this).
+    if: >-
+      github.event_name == 'pull_request_target' ||
+      (github.event_name == 'issue_comment' &&
+       github.event.action == 'created' &&
+       github.event.issue.pull_request &&
+       startsWith(github.event.comment.body, '/dnr allow') &&
+       github.event.comment.performed_via_github_app == null &&
+       github.event.comment.user.type == 'User' &&
+       !endsWith(github.event.comment.user.login, '[bot]'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+    concurrency:
+      group: dnr-${{ github.repository }}-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: false
+    steps:
+      - name: Mint the dnr-bot installation token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.DNR_BOT_APP_ID }}
+          private-key: ${{ secrets.DNR_BOT_APP_KEY }}
+          permission-checks: write
+          permission-pull-requests: write
+          permission-issues: write
+          permission-contents: read
+
+      - name: Check out the base commit (never the PR head)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Install dnr-guard and the dnr-crew bot
+        id: install
+        uses: OWNER/dnr-crew@v1
+        with:
+          source: ${{ inputs.dnr-source }}
+          npm-version: ${{ inputs.dnr-version }}
+
+      - name: Run the DNR check
+        env:
+          BOT: ${{ steps.install.outputs.bot }}
+          DNR_CREW_TOKEN: ${{ steps.app.outputs.token }}
+          DNR_CREW_BOT_LOGIN: ${{ steps.app.outputs.app-slug }}[bot]
+          DNR_GRANT_HMAC_KEY: ${{ secrets.DNR_GRANT_HMAC_KEY }}
+          DNR_CREW_DNR_BIN: ${{ steps.install.outputs.dnr-bin }}
+          DNR_CREW_AUTOMATION: ${{ inputs.crew-identities }}
+          DNR_CREW_ALLOW_AUTHOR_OVERRIDE: ${{ inputs.allow-author-override }}
+          DNR_CREW_PLAYGROUND_URL: ${{ inputs.playground-url || vars.DNR_PLAYGROUND_URL }}
+          DNR_CREW_MAX_COMMITS: ${{ inputs.max-commits }}
+          DNR_CREW_AUDIT_PATH: ${{ runner.temp }}/dnr-audit/audit.jsonl
+        run: |
+          mkdir -p "$RUNNER_TEMP/dnr-audit"
+          node "$BOT"
+
+      - name: Upload the override audit trail
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dnr-audit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dnr-audit/audit.jsonl
+          if-no-files-found: ignore
+          retention-days: 90

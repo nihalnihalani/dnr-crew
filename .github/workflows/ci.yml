@@ -1,0 +1,42 @@
+# CI for dnr-crew itself: typecheck, tests (unit + real-dnr integration), bundled bot up to date,
+# actionlint. It never calls the reusable workflow, so this repo needs no App secrets.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install dnr-guard at the pinned SHA (for the integration test)
+        id: install
+        uses: ./
+
+      - name: Install, typecheck, build
+        run: |
+          npm install -g pnpm@10.23.0
+          pnpm install --frozen-lockfile
+          pnpm typecheck
+          pnpm build
+          git diff --exit-code -- dist/ || { echo "dist/bot.js is stale: run pnpm build and commit it" >&2; exit 1; }
+
+      - name: Test
+        env:
+          DNR_CREW_TEST_DNR_BIN: ${{ steps.install.outputs.dnr-bin }}
+        run: pnpm test
+
+      - name: actionlint
+        run: |
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          "$(go env GOPATH)/bin/actionlint" .github/workflows/*.yml examples/caller-dnr.yml
