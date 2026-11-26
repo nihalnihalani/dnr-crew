@@ -19,10 +19,10 @@ Run tasks one at a time in Kiro spec mode. When a task is done, tick it and fill
   - commit: a671c5b
 - [x] 6. Tests without mocks: real scans (real git, built dnr) and pure decisions on real scan results and documented REST shapes
   - _Requirements: R14.2–R14.11, R15, CC1_
-  - commit: (this task's commit)
+  - commit: fd60db0
 - [x] 6a. `scripts/acceptance.sh`: Phase 12 acceptance and spoofing against the real repo; exits 69 when the setup is missing
   - _Requirements: R14, R15, CC1_
-  - commit: (this task's commit)
+  - commit: fd60db0
 - [x] 7. `scripts/load-test.sh`
   - _Requirements: CC3_
   - commit: 82b8d22
