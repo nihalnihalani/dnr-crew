@@ -42,7 +42,7 @@
 
 1. WHEN an `issue_comment` (created) arrives THEN the bot SHALL act only if the issue is a PR, the body starts with `/dnr allow`, the author is not the dnr-bot, the author is a `User`, and `performed_via_github_app` is null; otherwise it SHALL skip silently.
 2. WHEN `/dnr allow <order_id>` comes from a human maintainer who is not the PR author THEN the bot SHALL verify the order is matched at the current head, post a grant comment `{v, repo, pr, order_id, blobs, approver, approver_id, comment_id, head_sha, at, sig}` and post a `success` check on the head SHA when no other order or rule fails.
-3. WHEN the commenter is the PR author, lacks write access, is a bot, an App, or a configured Crew identity THEN the bot SHALL reply with the reason and grant nothing.
+3. WHEN the commenter is the PR author (unless the caller sets `allow-author-override`, a choice **decided by spike S16**: default `false`; `true` only if S16 shows Crew authors PRs as the human, so a solo maintainer can override as §12.5 allows), lacks write access, is a bot, an App, or a configured Crew identity THEN the bot SHALL reply with the reason and grant nothing.
 4. WHEN the bot reads grants THEN it SHALL read only comments authored by the dnr-bot, SHALL verify the HMAC with `DNR_GRANT_HMAC_KEY`, and SHALL ignore grants whose `repo` or `pr` differ from this PR.
 5. WHEN the order's files at head equal the grant's blobs (sha256) THEN the grant SHALL apply across new pushes; any other content SHALL need a new `/dnr allow`.
 6. WHEN a grant's approver no longer has write access, or is the PR author, THEN the grant SHALL NOT apply.
@@ -67,7 +67,10 @@
 
 1. The reusable workflow SHALL be `on: workflow_call` with input `environment` and secrets `DNR_BOT_APP_ID`, `DNR_BOT_APP_KEY`, `DNR_GRANT_HMAC_KEY`, and SHALL accept exactly what `dnr init --crew` passes.
 2. Its job SHALL run with `environment: ${{ inputs.environment }}` and SHALL reduce `GITHUB_TOKEN` to `contents: read`.
-3. The composite action SHALL install `dnr-guard` from a pinned 40-hex dnr SHA (`pnpm i && pnpm --filter dnr-guard... build`) or an exact npm version, and expose the bundled bot.
+3. The composite action SHALL install `dnr-guard` from a pinned 40-hex dnr SHA (currently `2b86e58`, with the wave-3 security fixes), a DNR release tag, or an exact npm version, and expose the bundled bot.
+6. No committed file SHALL name an account placeholder. The dnr-crew repo SHALL come from the `crew-repo` input or the `DNR_CREW_REPO` repo variable, and a run without either SHALL fail with a clear error.
+7. Every checkout SHALL set `persist-credentials: false`; the bot SHALL pass the read-only token to its own `git fetch` only, through environment config.
+8. Phase 12 acceptance A1 SHALL pass only for a PR opened by a real Kiro Crew session whose author (and App) match the S16 record; a scripted PR leaves A1 pending.
 4. Every third-party action SHALL be pinned to a full commit SHA, and no `run:` script SHALL interpolate `${{ }}`.
 5. Workflows SHALL pass `actionlint`.
 

@@ -38,10 +38,29 @@ const FIXED_IDENT = {
 };
 
 export class CliGit implements GitOps {
+  /**
+   * `fetchToken` (the job's read-only GITHUB_TOKEN) is given to `git fetch` only, through
+   * GIT_CONFIG_* environment variables: never written to .git/config, never on a command line.
+   */
   constructor(
     private readonly dir: string,
     private readonly remote = 'origin',
+    private readonly fetchToken = '',
   ) {}
+
+  private fetchEnv(): Record<string, string> {
+    if (!this.fetchToken) return {};
+    const basic = Buffer.from(`x-access-token:${this.fetchToken}`).toString('base64');
+    return {
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'http.https://github.com/.extraheader',
+      GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${basic}`,
+    };
+  }
+
+  private fetch(args: string[]) {
+    return this.run(['fetch', '--no-tags', this.remote, ...args], { env: this.fetchEnv() });
+  }
 
   private run(args: string[], opts: { okCodes?: number[]; env?: Record<string, string> } = {}) {
     return new Promise<{ code: number; stdout: Buffer; stderr: string }>((resolve, reject) => {
@@ -73,10 +92,10 @@ export class CliGit implements GitOps {
     sha(baseSha, 'base');
     sha(headSha, 'head');
     if (!Number.isInteger(prNumber) || prNumber <= 0) throw new Error('bad PR number');
-    if (!(await this.has(baseSha))) await this.run(['fetch', '--no-tags', this.remote, baseSha]);
+    if (!(await this.has(baseSha))) await this.fetch([baseSha]);
     if (!(await this.has(headSha)))
-      await this.run(['fetch', '--no-tags', this.remote, `+refs/pull/${prNumber}/head:refs/dnr/pr-head`]);
-    if (!(await this.has(headSha))) await this.run(['fetch', '--no-tags', this.remote, headSha]);
+      await this.fetch([`+refs/pull/${prNumber}/head:refs/dnr/pr-head`]);
+    if (!(await this.has(headSha))) await this.fetch([headSha]);
     if (!(await this.has(headSha))) throw new Error(`head ${headSha} is not reachable from the remote`);
     await this.run(['checkout', '--force', '--detach', baseSha]);
     await this.run(['clean', '-ffdqx']);

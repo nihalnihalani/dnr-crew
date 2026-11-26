@@ -8,7 +8,10 @@
 #   This job is named `dnr-scan`, never `dnr`; branch protection pins `dnr` to the App's app_id.
 # - The App key and the grant HMAC key are secrets of the `dnr-grants` environment, whose
 #   deployment branches are protected branches only, so a workflow added by a PR cannot read them.
-# - GITHUB_TOKEN is reduced to `contents: read` (it only fetches git objects).
+# - GITHUB_TOKEN is reduced to `contents: read` and is never written to .git/config
+#   (persist-credentials: false); the bot passes it to its own git fetches only.
+# - Which dnr-crew and dnr to run comes from one config line: the `crew-repo` input or the
+#   DNR_CREW_REPO repo variable. The job fails loudly when neither is set.
 name: dnr (reusable)
 
 on:
@@ -34,6 +37,22 @@ on:
         description: Commits checked one by one (newest first); the whole-range check always runs
         type: number
         default: 250
+      crew-repo:
+        description: "This repository (owner/dnr-crew). Falls back to the DNR_CREW_REPO repo variable; the run fails if neither is set"
+        type: string
+        default: ""
+      crew-ref:
+        description: Tag or full SHA of dnr-crew whose install action and bot to run (keep it equal to the ref in the caller's uses:)
+        type: string
+        default: v1
+      dnr-repo:
+        description: The DNR monorepo (owner/dnr). Defaults to the dnr-crew owner's dnr repo
+        type: string
+        default: ""
+      dnr-ref:
+        description: DNR tag (vX.Y.Z) or full SHA to build; empty uses the SHA pinned in action.yml
+        type: string
+        default: ""
       dnr-source:
         description: "How to install dnr-guard: git (pinned SHA) or npm"
         type: string
@@ -88,24 +107,53 @@ jobs:
           permission-issues: write
           permission-contents: read
 
+      - name: Resolve the dnr-crew and dnr repositories
+        id: cfg
+        env:
+          CREW_REPO: ${{ inputs.crew-repo || vars.DNR_CREW_REPO }}
+          CREW_REF: ${{ inputs.crew-ref }}
+          DNR_REPO: ${{ inputs.dnr-repo }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CREW_REPO" ]; then
+            echo "::error::DNR: set the DNR_CREW_REPO repository variable (owner/dnr-crew) or pass crew-repo; nothing is guessed" >&2
+            exit 64
+          fi
+          [[ "$CREW_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "::error::DNR: crew-repo '$CREW_REPO' is not owner/name" >&2; exit 64; }
+          [[ "$CREW_REF" =~ ^(v[0-9]+(\.[0-9]+){0,2}|[0-9a-f]{40})$ ]] || { echo "::error::DNR: crew-ref must be a vN tag or a full SHA" >&2; exit 64; }
+          if [ -z "$DNR_REPO" ]; then DNR_REPO="${CREW_REPO%%/*}/dnr"; fi
+          [[ "$DNR_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "::error::DNR: dnr-repo '$DNR_REPO' is not owner/name" >&2; exit 64; }
+          { echo "crew-repo=$CREW_REPO"; echo "crew-ref=$CREW_REF"; echo "dnr-repo=$DNR_REPO"; } >> "$GITHUB_OUTPUT"
+
       - name: Check out the base commit (never the PR head)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.base.sha || github.sha }}
           fetch-depth: 0
-          persist-credentials: true
+          persist-credentials: false
+
+      - name: Check out dnr-crew (install action and bundled bot)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.cfg.outputs.crew-repo }}
+          ref: ${{ steps.cfg.outputs.crew-ref }}
+          path: .dnr-crew-action
+          persist-credentials: false
 
       - name: Install dnr-guard and the dnr-crew bot
         id: install
-        uses: OWNER/dnr-crew@v1
+        uses: ./.dnr-crew-action
         with:
           source: ${{ inputs.dnr-source }}
+          dnr-repo: ${{ steps.cfg.outputs.dnr-repo }}
+          dnr-ref: ${{ inputs.dnr-ref }}
           npm-version: ${{ inputs.dnr-version }}
 
       - name: Run the DNR check
         env:
           BOT: ${{ steps.install.outputs.bot }}
           DNR_CREW_TOKEN: ${{ steps.app.outputs.token }}
+          DNR_CREW_FETCH_TOKEN: ${{ github.token }}
           DNR_CREW_BOT_LOGIN: ${{ steps.app.outputs.app-slug }}[bot]
           DNR_GRANT_HMAC_KEY: ${{ secrets.DNR_GRANT_HMAC_KEY }}
           DNR_CREW_DNR_BIN: ${{ steps.install.outputs.dnr-bin }}

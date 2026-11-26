@@ -44,7 +44,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
   const workspace = env.GITHUB_WORKSPACE ?? process.cwd();
   const deps: Deps = {
     gh: new RestGitHub(token, cfg.repo, env.GITHUB_API_URL ?? 'https://api.github.com'),
-    git: new CliGit(workspace),
+    git: new CliGit(workspace, 'origin', env.DNR_CREW_FETCH_TOKEN ?? ''),
     dnr: new CliDnr(env.DNR_CREW_DNR_BIN ?? 'dnr', workspace),
     audit: new FileAudit(env.DNR_CREW_AUDIT_PATH ?? join(env.RUNNER_TEMP ?? workspace, 'audit.jsonl')),
     log: (l) => process.stderr.write(`dnr-crew: ${l}\n`),
@@ -65,7 +65,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
   return 0;
 }
 
-const isEntry = process.argv[1] && /bot\.js$|main\.ts$/.test(process.argv[1]);
+const isEntry = process.argv[1] && /bot\.m?js$|main\.ts$/.test(process.argv[1]);
 if (isEntry)
   main().then(
     (code) => process.exit(code),

@@ -28,11 +28,11 @@ Run tasks one at a time in Kiro spec mode. When a task is done, tick it and fill
   - commit: 82b8d22
 - [ ] 8. _user_ Phase 0: GitHub App `dnr-bot`, `dnr-grants` environment, secrets, branch protection pinned to the App (README checklist)
   - commit:
-- [ ] 9. _user_ Replace `OWNER`, push `dnr-crew`, tag `v1`; run `dnr init --crew --crew-repo <you>/dnr-crew` in `django-demo-crew`, push
+- [ ] 9. _user_ Push `dnr-crew`, tag `v1`; run `dnr init --crew --crew-repo <you>/dnr-crew` in `django-demo-crew`, push, and set the `DNR_CREW_REPO` repo variable
   - commit:
-- [ ] 10. _user_ Spike S16: confirm Crew's event shape and PR identity; set `crew-identities`; capture `fixtures/crew/`
+- [ ] 10. _user_ Spike S16: confirm Crew's event shape and PR identity; write `fixtures/crew/identity.json` (used by `acceptance.sh` A1); set `crew-identities`; **decide `allow-author-override`** (default `false` until then; `true` only if Crew authors PRs as the human and a solo maintainer must override, per §12.5)
   - commit:
-- [ ] 11. _user_ **pending** Phase 12 acceptance on `django-demo-crew` (`scripts/acceptance.sh`, checks A1 A2 A3 S1 S2 S3): Crew re-applies `43933a1dca` → `dnr` red with one comment; write-access `/dnr allow` → green; human PR green; spoofing (another App's comment rejected, non-write `.github/**` PR red, a `dnr` check from another App does not satisfy protection)
+- [ ] 11. _user_ **pending** Phase 12 acceptance on `django-demo-crew` (`scripts/acceptance.sh`, checks A1 A2 A3 S1 S2 S3; A1 only from a real Crew PR verified against the S16 record): Crew re-applies `43933a1dca` → `dnr` red with one comment; write-access `/dnr allow` → green; human PR green; spoofing (another App's comment rejected, non-write `.github/**` PR red, a `dnr` check from another App does not satisfy protection)
   - _Requirements: R14, R15, CC1_
   - commit:
 - [ ] 12. _user_ Run the load test and commit `reports/crew-load.md`

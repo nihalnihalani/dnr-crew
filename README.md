@@ -1,6 +1,6 @@
 # dnr-crew
 
-The Kiro Crew bot for [DNR (Do Not Resurrect)](https://github.com/OWNER/dnr). It runs DNR's check on every pull request, so a Kiro Crew agent (or anyone) cannot merge a change that brings back something the project already reverted.
+The Kiro Crew bot for DNR (Do Not Resurrect). It runs DNR's check on every pull request, so a Kiro Crew agent (or anyone) cannot merge a change that brings back something the project already reverted.
 
 DNR turns a repository's reverts into do-not-resurrect **orders** that a maintainer approves. Inside Kiro, a PreToolUse hook stops an agent's write before the file changes. dnr-crew is the same guard at merge time: it posts a required `dnr` check and one comment that says which order matched, why it was reverted, and where to read more.
 
@@ -26,11 +26,8 @@ Tested without mocks: 99 Vitest tests run real git and the built `dnr` CLI on te
 
 These are your steps: they need your GitHub account. Replace `<you>` with the account you use on Devpost, and `<APP_ID>` with the App's ID.
 
-1. **Push the DNR monorepo** as `<you>/dnr` (public). The install action builds it from the pinned commit `292e43b9b1ade63f61fd9b26528f67eedfd22a37`. Bump `dnr-sha` in `action.yml` when you want a newer build.
-2. **Fill in the owner** in this repo, then commit:
-   ```
-   sed -i '' 's#OWNER/#<you>/#g' .github/workflows/dnr.yml action.yml README.md
-   ```
+1. **Push the DNR monorepo** as `<you>/dnr` (public). The install action builds it from the pinned commit `2b86e580b503b77e3ff3adafe09a6d6c9178d5a3`, which has the wave-3 security fixes. From the first DNR release on, pin by tag with the `dnr-ref` input (for example `v1.0.0`) instead of a SHA.
+2. **No owner to fill in.** Nothing in this repo names an account. The target repo says where dnr-crew lives in one place, the `DNR_CREW_REPO` repository variable (step 9). The DNR repo defaults to the same owner's `dnr`. A run without that variable fails with an error saying so.
 3. **Publish dnr-crew and tag v1:**
    ```
    gh repo create <you>/dnr-crew --public --source . --push
@@ -67,14 +64,18 @@ These are your steps: they need your GitHub account. Replace `<you>` with the ac
    ```
    dnr init --crew --crew-repo <you>/dnr-crew
    ```
-   Commit `.github/workflows/dnr.yml` and `.dnr/config.json`, and push.
+   Commit `.github/workflows/dnr.yml` and `.dnr/config.json`, and push. Then set the one config line:
+   ```
+   gh variable set DNR_CREW_REPO -R <you>/django-demo-crew --body <you>/dnr-crew
+   ```
 10. **Optional: the Playground link.** Set `gh variable set DNR_PLAYGROUND_URL -R <you>/django-demo-crew --body https://<playground host>`. Without it, the comment leaves out the Playground link.
 11. **Connect the repo in Kiro Crew** and run spike S16. If Crew acts through a user account rather than a `[bot]` account, add `with: crew-identities: <login>` to the caller workflow.
-12. **Run the acceptance and spoofing test.** Give it real tokens: a second write-access human (needed because the PR author may not override), another App's installation token, and an account without write access. Any check whose token is missing stays PENDING (exit 3).
+12. **Run the acceptance and spoofing test.** Give it real tokens: a second write-access human (needed because the PR author may not override), another App's installation token, and an account without write access. A1 needs the PR number of a real Kiro Crew session that re-applied `43933a1dca`, plus the S16 identity record (`fixtures/crew/identity.json` in the DNR repo). The script checks the PR's author and App against that record. A scripted PR never counts as A1. Any check missing its input stays PENDING (exit 3).
     ```
     scripts/acceptance.sh -R <you>/django-demo-crew -C ../django-demo-crew -a <APP_ID> \
+      --crew-pr <n> --s16-record <dnr>/fixtures/crew/identity.json \
       --override-token-env MAINTAINER2_TOKEN --other-app-token-env OTHER_APP_TOKEN \
-      --outsider-token-env OUTSIDER_TOKEN [--crew-pr <n>]
+      --outsider-token-env OUTSIDER_TOKEN
     ```
 13. **Run the load test** and commit `reports/crew-load.md`:
     ```
@@ -87,11 +88,23 @@ These are your steps: they need your GitHub account. Replace `<you>` with the ac
 | Input | Default | Meaning |
 |---|---|---|
 | `environment` | `dnr-grants` | Environment holding the three secrets |
+| `crew-repo` | `vars.DNR_CREW_REPO` | This repository (`owner/dnr-crew`). Required, through one of the two |
+| `crew-ref` | `v1` | dnr-crew tag or SHA whose action and bot run; keep it equal to the caller's `uses:` ref |
+| `dnr-repo` | `<crew owner>/dnr` | The DNR monorepo |
+| `dnr-ref` | empty (pinned SHA `2b86e58`) | DNR release tag or full SHA to build |
 | `crew-identities` | empty | Comma-separated logins that are automation and never count as a human |
-| `allow-author-override` | `false` | Let a PR's author override their own PR (for solo maintainers; off by default) |
+| `allow-author-override` | `false` | Let a PR's author override their own PR. **Decided by spike S16** (see below) |
 | `playground-url` | `vars.DNR_PLAYGROUND_URL` | Hosted Playground base URL |
 | `max-commits` | `250` | How many of the newest commits are checked one by one; the whole-range check always runs |
 | `dnr-source` / `dnr-version` | `git` / empty | Install from the pinned SHA, or `npm` with an exact version (Phase 13) |
+
+## Who may override their own PR: decided by spike S16
+
+The default is `allow-author-override: false`: the PR author can never approve their own re-land. Plan §12.5 instead lets "a human who started the Crew session" override, so a solo maintainer is not stuck. Spike S16 decides between the two, because the answer depends on whose identity Crew uses to author PRs:
+- **Crew authors PRs as its own `[bot]` or App identity.** The human is not the PR author, so they can already override with the default. Keep `false`.
+- **Crew authors PRs as the human.** The default leaves a solo maintainer unable to override. Either a second maintainer overrides, or the caller sets `allow-author-override: true`. That records the plan's rule as an explicit choice, and S16's finding goes in `fixtures/crew/`.
+
+Until S16 runs, the default stays `false`, the stricter of the two.
 
 ## Development
 

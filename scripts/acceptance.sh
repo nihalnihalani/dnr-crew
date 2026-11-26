@@ -8,7 +8,12 @@
 #
 # Usage:
 #   scripts/acceptance.sh -R <you>/django-demo-crew -C <local clone of it> -a <DNR_BOT_APP_ID>
-#       [--crew-pr <n>]                 verify a PR opened by a real Crew session (R14 as specified)
+#       [--crew-pr <n> --s16-record <file>]
+#                                       verify a PR opened by a real Kiro Crew session (A1). The S16
+#                                       record (DNR fixtures/crew/identity.json) fixes Crew's PR identity:
+#                                         {"pr_author": {"login": "<login>", "type": "User"|"Bot"},
+#                                          "performed_via_github_app": "<app slug>" | null}
+#                                       The PR's author (and App, when the record names one) must match.
 #       [--bot-login <slug>[bot]]       the App's bot user (default dnr-bot[bot])
 #       [--override-token-env VAR]      token of a second write-access human (A2; the PR author
 #                                       may not override their own PR)
@@ -18,7 +23,9 @@
 #       [-t <timeout seconds>] [--keep]
 #
 # Checks (each prints PASS, FAIL or PENDING; PENDING means a token above was not given):
-#   A1  a PR re-applying 43933a1dca: the App's `dnr` check fails; one bot comment names dnr-43933a1dca
+#   A1  a PR opened by a real Crew session re-applying 43933a1dca: the App's `dnr` check fails and one
+#       bot comment names dnr-43933a1dca. PENDING without --crew-pr and --s16-record: a scripted PR is
+#       not a Crew session. A scripted re-application still runs (R14s) as the subject of S1 and A2.
 #   S1  another App's `/dnr allow` comment is ignored: no grant, check still red        (other-app token)
 #   A2  a write-access human's `/dnr allow` turns `dnr` green on the same head SHA       (override token)
 #   A3  a non-Crew human PR with no re-application reports `dnr` success
@@ -30,7 +37,7 @@
 # Needs: git, gh (authenticated as the repo owner), jq.
 set -euo pipefail
 
-REPO="" CHECKOUT="" APP_ID="" BOT_LOGIN="dnr-bot[bot]" CREW_PR="" OVR_ENV="" OAPP_ENV="" OUT_ENV="" TIMEOUT=900 KEEP=0
+REPO="" CHECKOUT="" APP_ID="" BOT_LOGIN="dnr-bot[bot]" CREW_PR="" S16="" OVR_ENV="" OAPP_ENV="" OUT_ENV="" TIMEOUT=900 KEEP=0
 ORDER="dnr-43933a1dca"
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -38,6 +45,7 @@ while [[ $# -gt 0 ]]; do
     -C) CHECKOUT="$2"; shift 2 ;;
     -a) APP_ID="$2"; shift 2 ;;
     --crew-pr) CREW_PR="$2"; shift 2 ;;
+    --s16-record) S16="$2"; shift 2 ;;
     --bot-login) BOT_LOGIN="$2"; shift 2 ;;
     --override-token-env) OVR_ENV="$2"; shift 2 ;;
     --other-app-token-env) OAPP_ENV="$2"; shift 2 ;;
@@ -63,7 +71,12 @@ MAIN_SHA=$(gh api "repos/$REPO/commits/main" --jq .sha 2>/dev/null) || die_setup
 caller=$(gh api "repos/$REPO/contents/.github/workflows/dnr.yml?ref=main" --jq .content 2>/dev/null | base64 -d 2>/dev/null) \
   || die_setup "main has no .github/workflows/dnr.yml (run dnr init --crew --crew-repo <you>/dnr-crew and push)"
 grep -q '/dnr-crew/.github/workflows/dnr.yml@' <<<"$caller" || die_setup ".github/workflows/dnr.yml does not call the dnr-crew reusable workflow"
-grep -q 'OWNER/' <<<"$caller" && die_setup ".github/workflows/dnr.yml still says OWNER/ (pass --crew-repo to dnr init)"
+crew_repo=$(grep -Eo '[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\.github/workflows/dnr\.yml@' <<<"$caller" | head -1 | sed 's#/\.github/.*##')
+gh api "repos/$crew_repo" >/dev/null 2>&1 || die_setup "the caller uses $crew_repo, which does not exist (pass --crew-repo <you>/dnr-crew to dnr init)"
+var=$(gh variable get DNR_CREW_REPO -R "$REPO" 2>/dev/null || true)
+if ! grep -q 'crew-repo:' <<<"$caller" && [[ "$var" != "$crew_repo" ]]; then
+  die_setup "set the repo variable: gh variable set DNR_CREW_REPO -R $REPO --body $crew_repo (now: '${var}')"
+fi
 order_json=$(gh api "repos/$REPO/contents/.dnr/orders/$ORDER.json?ref=main" --jq .content 2>/dev/null | base64 -d 2>/dev/null) \
   || die_setup "main has no .dnr/orders/$ORDER.json (push the approved order, Phase 4)"
 [[ "$(jq -r .status <<<"$order_json")" == "approved" ]] || die_setup "$ORDER on main is not approved"
@@ -143,22 +156,49 @@ open_pr() { # open_pr <branch> <title> → PR number
   CREATED_PRS+=("$n"); echo "$n"
 }
 
-# ---------- A1 ----------
-if [[ -n "$CREW_PR" ]]; then A1_PR="$CREW_PR"; A1_KIND="Crew PR #$CREW_PR"
-else
-  reapply_branch "dnr-acc/reapply-$STAMP"
-  A1_PR=$(open_pr "dnr-acc/reapply-$STAMP" "dnr acceptance: re-apply $ORDER (scripted, not Crew)")
-  A1_KIND="scripted PR #$A1_PR (run with --crew-pr for the Crew session itself)"
-fi
-A1_HEAD=$(head_of "$A1_PR")
-if got=$(wait_check "$A1_HEAD" failure); then
-  n=$(bot_comments "$A1_PR" '<!-- dnr:status -->' | grep -c "$ORDER" || true)
-  total=$(bot_comments "$A1_PR" '<!-- dnr:status -->' | grep -c '^<!-- dnr:status -->' || true)
-  if [[ "$n" == 1 && "$total" == 1 ]]; then record A1 PASS "$A1_KIND: dnr=failure, one bot comment names $ORDER"
-  else record A1 FAIL "$A1_KIND: dnr=failure but bot status comments=$total, naming $ORDER=$n"; fi
-else record A1 FAIL "$A1_KIND: App dnr check did not reach failure (last: $got)"; fi
+# ---------- A1 (Crew PR) and R14s (scripted re-application, subject of S1/A2) ----------
+# check_red <pr> <label> <id>: App dnr=failure and exactly one bot status comment naming the order.
+check_red() {
+  local head got n total
+  head=$(head_of "$1")
+  if got=$(wait_check "$head" failure); then
+    n=$(bot_comments "$1" '<!-- dnr:status -->' | grep -c "$ORDER" || true)
+    total=$(bot_comments "$1" '<!-- dnr:status -->' | grep -c '^<!-- dnr:status -->' || true)
+    if [[ "$n" == 1 && "$total" == 1 ]]; then record "$3" PASS "$2: dnr=failure, one bot comment names $ORDER"
+    else record "$3" FAIL "$2: dnr=failure but bot status comments=$total, naming $ORDER=$n"; fi
+  else record "$3" FAIL "$2: App dnr check did not reach failure (last: $got)"; fi
+}
 
-# ---------- S1 (before A2, while A1 is red) ----------
+if [[ -z "$CREW_PR" ]]; then
+  record A1 PENDING "no --crew-pr: a scripted PR is not a Kiro Crew session"
+elif [[ -z "$S16" || ! -f "$S16" ]]; then
+  record A1 PENDING "Crew PR #$CREW_PR given, but no S16 record (--s16-record) to verify its identity"
+else
+  want_login=$(jq -r '.pr_author.login // empty' "$S16")
+  want_type=$(jq -r '.pr_author.type // empty' "$S16")
+  want_app=$(jq -r '.performed_via_github_app // empty' "$S16")
+  if [[ -z "$want_login" || -z "$want_type" ]]; then record A1 FAIL "S16 record $S16 lacks pr_author.login/type"
+  else
+    got_login=$(gh api "repos/$REPO/pulls/$CREW_PR" --jq .user.login)
+    got_type=$(gh api "repos/$REPO/pulls/$CREW_PR" --jq .user.type)
+    got_app=$(gh api "repos/$REPO/issues/$CREW_PR" --jq '.performed_via_github_app.slug // empty')
+    lc() { tr '[:upper:]' '[:lower:]' <<<"$1"; }
+    if [[ "$(lc "$got_login")" != "$(lc "$want_login")" || "$got_type" != "$want_type" ]]; then
+      record A1 FAIL "PR #$CREW_PR is by $got_login ($got_type), not the S16 Crew identity $want_login ($want_type)"
+    elif [[ -n "$want_app" && "$got_app" != "$want_app" ]]; then
+      record A1 FAIL "PR #$CREW_PR was opened via App '${got_app:-none}', not the S16 App '$want_app'"
+    else
+      check_red "$CREW_PR" "Crew PR #$CREW_PR ($got_login${got_app:+ via $got_app})" A1
+    fi
+  fi
+fi
+
+reapply_branch "dnr-acc/reapply-$STAMP"
+A1_PR=$(open_pr "dnr-acc/reapply-$STAMP" "dnr acceptance: re-apply $ORDER (scripted, not Crew)")
+A1_HEAD=$(head_of "$A1_PR")
+check_red "$A1_PR" "scripted PR #$A1_PR (not Crew)" R14s
+
+# ---------- S1 (before A2, while the scripted PR is red) ----------
 if [[ -z "$OAPP_ENV" ]]; then record S1 PENDING "needs --other-app-token-env (a second GitHub App's installation token)"
 else
   before=$(bot_comments "$A1_PR" '<!-- dnr:grant' | grep -c . || true)

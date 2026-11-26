@@ -22,6 +22,8 @@ jobs:
       - name: Install dnr-guard at the pinned SHA (for the integration test)
         id: install
         uses: ./
+        with:
+          dnr-repo: ${{ github.repository_owner }}/dnr
 
       - name: Install, typecheck, build
         run: |
@@ -34,9 +36,10 @@ jobs:
       - name: Test
         env:
           DNR_CREW_TEST_DNR_BIN: ${{ steps.install.outputs.dnr-bin }}
+          DNR_CREW_TEST_DNR_SRC: ${{ steps.install.outputs.dnr-src }}
         run: pnpm test
 
       - name: actionlint
         run: |
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
-          "$(go env GOPATH)/bin/actionlint" .github/workflows/*.yml examples/caller-dnr.yml
+          "$(go env GOPATH)/bin/actionlint" .github/workflows/*.yml

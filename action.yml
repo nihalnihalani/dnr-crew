@@ -10,11 +10,14 @@ inputs:
     description: "git (build dnr-guard from dnr-sha) or npm (install npm-package@npm-version)"
     default: git
   dnr-repo:
-    description: The DNR monorepo on GitHub (owner/name)
-    default: OWNER/dnr
+    description: The DNR monorepo on GitHub (owner/name). Required for source git; there is no default
+    default: ""
   dnr-sha:
-    description: Full 40-hex commit of the DNR monorepo to build (pinned; bump deliberately)
-    default: 292e43b9b1ade63f61fd9b26528f67eedfd22a37
+    description: Full 40-hex DNR commit built when dnr-ref is empty (contains the wave-3 security fixes)
+    default: 2b86e580b503b77e3ff3adafe09a6d6c9178d5a3
+  dnr-ref:
+    description: A DNR release tag (vX.Y.Z) or full SHA; overrides dnr-sha. Pin releases by tag
+    default: ""
   npm-package:
     description: npm package name (Phase 13)
     default: dnr-guard
@@ -29,9 +32,12 @@ outputs:
   dnr-bin:
     description: Path to the dnr CLI (a cli.js run with node, or the npm bin)
     value: ${{ steps.git.outputs.bin || steps.npm.outputs.bin }}
+  dnr-src:
+    description: The DNR source checkout (source git only)
+    value: ${{ steps.git.outputs.src }}
   bot:
-    description: Path to the bundled dnr-crew bot
-    value: ${{ github.action_path }}/dist/bot.js
+    description: Path to the bundled dnr-crew bot, staged outside the workspace
+    value: ${{ steps.bot.outputs.bot }}
 
 runs:
   using: composite
@@ -47,20 +53,29 @@ runs:
       env:
         DNR_REPO: ${{ inputs.dnr-repo }}
         DNR_SHA: ${{ inputs.dnr-sha }}
+        DNR_REF: ${{ inputs.dnr-ref }}
       run: |
         set -euo pipefail
-        [[ "$DNR_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "dnr-sha must be a full 40-hex commit" >&2; exit 64; }
-        [[ "$DNR_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "bad dnr-repo" >&2; exit 64; }
+        [[ -n "$DNR_REPO" ]] || { echo "::error::DNR: dnr-repo is required (owner/dnr); nothing is guessed" >&2; exit 64; }
+        [[ "$DNR_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "::error::DNR: bad dnr-repo '$DNR_REPO'" >&2; exit 64; }
+        ref="${DNR_REF:-$DNR_SHA}"
         src="$RUNNER_TEMP/dnr-src"
         rm -rf "$src" && git init -q "$src"
-        git -C "$src" fetch -q --depth 1 "https://github.com/$DNR_REPO" "$DNR_SHA"
+        if [[ "$ref" =~ ^[0-9a-f]{40}$ ]]; then
+          git -C "$src" fetch -q --depth 1 "https://github.com/$DNR_REPO" "$ref"
+        elif [[ "$ref" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+          git -C "$src" fetch -q --depth 1 "https://github.com/$DNR_REPO" "refs/tags/$ref"
+        else
+          echo "::error::DNR: dnr-ref must be a vX.Y.Z tag or a full 40-hex SHA" >&2; exit 64
+        fi
         git -C "$src" -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
-        test "$(git -C "$src" rev-parse HEAD)" = "$DNR_SHA"
+        if [[ "$ref" =~ ^[0-9a-f]{40}$ ]]; then test "$(git -C "$src" rev-parse HEAD)" = "$ref"; fi
+        echo "DNR: building $DNR_REPO at $(git -C "$src" rev-parse HEAD) ($ref)"
         npm install -g --silent pnpm@10.23.0
         (cd "$src" && pnpm install --frozen-lockfile --reporter=silent && pnpm --filter "dnr-guard..." build)
         bin="$src/packages/cli/dist/cli.js"
         test -f "$bin"
-        echo "bin=$bin" >> "$GITHUB_OUTPUT"
+        { echo "bin=$bin"; echo "src=$src"; } >> "$GITHUB_OUTPUT"
 
     - name: Install dnr-guard from npm
       id: npm
@@ -77,11 +92,23 @@ runs:
         npm install --silent --prefix "$prefix" --no-save "$PKG@$VERSION"
         echo "bin=$prefix/node_modules/.bin/dnr" >> "$GITHUB_OUTPUT"
 
+    # The bot resets the workspace to the base commit (git clean), so it runs from RUNNER_TEMP.
+    - name: Stage the bot outside the workspace
+      id: bot
+      shell: bash
+      env:
+        SRC: ${{ github.action_path }}/dist/bot.js
+      run: |
+        set -euo pipefail
+        dir="$RUNNER_TEMP/dnr-crew-bot"
+        mkdir -p "$dir" && cp "$SRC" "$dir/bot.mjs"
+        echo "bot=$dir/bot.mjs" >> "$GITHUB_OUTPUT"
+
     - name: Verify the install
       shell: bash
       env:
         BIN: ${{ steps.git.outputs.bin || steps.npm.outputs.bin }}
-        BOT: ${{ github.action_path }}/dist/bot.js
+        BOT: ${{ steps.bot.outputs.bot }}
       run: |
         set -euo pipefail
         test -n "$BIN" || { echo "source must be git or npm" >&2; exit 64; }

@@ -641,12 +641,30 @@ var FIXED_IDENT = {
   GIT_COMMITTER_DATE: "2000-01-01T00:00:00Z"
 };
 var CliGit = class {
-  constructor(dir, remote = "origin") {
+  /**
+   * `fetchToken` (the job's read-only GITHUB_TOKEN) is given to `git fetch` only, through
+   * GIT_CONFIG_* environment variables: never written to .git/config, never on a command line.
+   */
+  constructor(dir, remote = "origin", fetchToken = "") {
     this.dir = dir;
     this.remote = remote;
+    this.fetchToken = fetchToken;
   }
   dir;
   remote;
+  fetchToken;
+  fetchEnv() {
+    if (!this.fetchToken) return {};
+    const basic = Buffer.from(`x-access-token:${this.fetchToken}`).toString("base64");
+    return {
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
+      GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${basic}`
+    };
+  }
+  fetch(args) {
+    return this.run(["fetch", "--no-tags", this.remote, ...args], { env: this.fetchEnv() });
+  }
   run(args, opts = {}) {
     return new Promise((resolve, reject) => {
       execFile(
@@ -675,10 +693,10 @@ var CliGit = class {
     sha(baseSha, "base");
     sha(headSha, "head");
     if (!Number.isInteger(prNumber) || prNumber <= 0) throw new Error("bad PR number");
-    if (!await this.has(baseSha)) await this.run(["fetch", "--no-tags", this.remote, baseSha]);
+    if (!await this.has(baseSha)) await this.fetch([baseSha]);
     if (!await this.has(headSha))
-      await this.run(["fetch", "--no-tags", this.remote, `+refs/pull/${prNumber}/head:refs/dnr/pr-head`]);
-    if (!await this.has(headSha)) await this.run(["fetch", "--no-tags", this.remote, headSha]);
+      await this.fetch([`+refs/pull/${prNumber}/head:refs/dnr/pr-head`]);
+    if (!await this.has(headSha)) await this.fetch([headSha]);
     if (!await this.has(headSha)) throw new Error(`head ${headSha} is not reachable from the remote`);
     await this.run(["checkout", "--force", "--detach", baseSha]);
     await this.run(["clean", "-ffdqx"]);
@@ -890,7 +908,7 @@ async function main(env = process.env) {
   const workspace = env.GITHUB_WORKSPACE ?? process.cwd();
   const deps = {
     gh: new RestGitHub(token, cfg.repo, env.GITHUB_API_URL ?? "https://api.github.com"),
-    git: new CliGit(workspace),
+    git: new CliGit(workspace, "origin", env.DNR_CREW_FETCH_TOKEN ?? ""),
     dnr: new CliDnr(env.DNR_CREW_DNR_BIN ?? "dnr", workspace),
     audit: new FileAudit(env.DNR_CREW_AUDIT_PATH ?? join(env.RUNNER_TEMP ?? workspace, "audit.jsonl")),
     log: (l) => process.stderr.write(`dnr-crew: ${l}
@@ -911,7 +929,7 @@ async function main(env = process.env) {
   deps.log(`ignoring event ${name}`);
   return 0;
 }
-var isEntry = process.argv[1] && /bot\.js$|main\.ts$/.test(process.argv[1]);
+var isEntry = process.argv[1] && /bot\.m?js$|main\.ts$/.test(process.argv[1]);
 if (isEntry)
   main().then(
     (code) => process.exit(code),
