@@ -26,7 +26,7 @@ Tested without mocks: 99 Vitest tests run real git and the built `dnr` CLI on te
 
 These are your steps: they need your GitHub account. Replace `<you>` with the account you use on Devpost, and `<APP_ID>` with the App's ID.
 
-1. **Push the DNR monorepo** as `<you>/dnr` (public). The install action builds it from the pinned commit `2b86e580b503b77e3ff3adafe09a6d6c9178d5a3`, which has the wave-3 security fixes. From the first DNR release on, pin by tag with the `dnr-ref` input (for example `v1.0.0`) instead of a SHA.
+1. **Push the DNR monorepo** as `<you>/dnr` (public). The install action builds it from the pinned commit `100ea937efe90c3a45deac7c2808ed383036376c`, which includes the wave-3 security fixes, production audit fixes, and Phase A UI/SSE/empirical proof updates. From the first DNR release on, pin by tag with the `dnr-ref` input (for example `v1.0.0`) instead of a SHA.
 2. **No owner to fill in.** Nothing in this repo names an account. The target repo says where dnr-crew lives in one place, the `DNR_CREW_REPO` repository variable (step 9). The DNR repo defaults to the same owner's `dnr`. A run without that variable fails with an error saying so.
 3. **Publish dnr-crew and tag v1:**
    ```
@@ -91,7 +91,7 @@ These are your steps: they need your GitHub account. Replace `<you>` with the ac
 | `crew-repo` | `vars.DNR_CREW_REPO` | This repository (`owner/dnr-crew`). Required, through one of the two |
 | `crew-ref` | `v1` | dnr-crew tag or SHA whose action and bot run; keep it equal to the caller's `uses:` ref |
 | `dnr-repo` | `<crew owner>/dnr` | The DNR monorepo |
-| `dnr-ref` | empty (pinned SHA `2b86e58`) | DNR release tag or full SHA to build |
+| `dnr-ref` | empty (pinned SHA `100ea93`) | DNR release tag or full SHA to build |
 | `crew-identities` | empty | Comma-separated logins that are automation and never count as a human |
 | `allow-author-override` | `false` | Let a PR's author override their own PR. **Decided by spike S16** (see below) |
 | `playground-url` | `vars.DNR_PLAYGROUND_URL` | Hosted Playground base URL |

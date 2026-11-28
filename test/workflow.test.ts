@@ -149,9 +149,9 @@ describe('C2: configuration, pins and credentials', () => {
     const co = steps.find((s) => s.with?.path === '.dnr-crew-action');
     expect(co.with.repository).toBe('${{ steps.cfg.outputs.crew-repo }}');
   });
-  it('the install action has no default dnr repo and pins DNR at 2b86e58 (wave-3 fixes)', () => {
+  it('the install action has no default dnr repo and pins DNR at 100ea93 (Phase A + wave-3 fixes)', () => {
     expect(action.inputs['dnr-repo'].default).toBe('');
-    expect(action.inputs['dnr-sha'].default).toBe('2b86e580b503b77e3ff3adafe09a6d6c9178d5a3');
+    expect(action.inputs['dnr-sha'].default).toBe('100ea937efe90c3a45deac7c2808ed383036376c');
   });
   it('C4: every checkout sets persist-credentials: false', () => {
     const all = [

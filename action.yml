@@ -13,8 +13,8 @@ inputs:
     description: The DNR monorepo on GitHub (owner/name). Required for source git; there is no default
     default: ""
   dnr-sha:
-    description: Full 40-hex DNR commit built when dnr-ref is empty (contains the wave-3 security fixes)
-    default: 2b86e580b503b77e3ff3adafe09a6d6c9178d5a3
+    description: Full 40-hex DNR commit built when dnr-ref is empty (Phase A + audit fixes)
+    default: 100ea937efe90c3a45deac7c2808ed383036376c
   dnr-ref:
     description: A DNR release tag (vX.Y.Z) or full SHA; overrides dnr-sha. Pin releases by tag
     default: ""

@@ -67,7 +67,7 @@
 
 1. The reusable workflow SHALL be `on: workflow_call` with input `environment` and secrets `DNR_BOT_APP_ID`, `DNR_BOT_APP_KEY`, `DNR_GRANT_HMAC_KEY`, and SHALL accept exactly what `dnr init --crew` passes.
 2. Its job SHALL run with `environment: ${{ inputs.environment }}` and SHALL reduce `GITHUB_TOKEN` to `contents: read`.
-3. The composite action SHALL install `dnr-guard` from a pinned 40-hex dnr SHA (currently `2b86e58`, with the wave-3 security fixes), a DNR release tag, or an exact npm version, and expose the bundled bot.
+3. The composite action SHALL install `dnr-guard` from a pinned 40-hex dnr SHA (currently `100ea93`, with the wave-3 security fixes and Phase A updates), a DNR release tag, or an exact npm version, and expose the bundled bot.
 6. No committed file SHALL name an account placeholder. The dnr-crew repo SHALL come from the `crew-repo` input or the `DNR_CREW_REPO` repo variable, and a run without either SHALL fail with a clear error.
 7. Every checkout SHALL set `persist-credentials: false`; the bot SHALL pass the read-only token to its own `git fetch` only, through environment config.
 8. Phase 12 acceptance A1 SHALL pass only for a PR opened by a real Kiro Crew session whose author (and App) match the S16 record; a scripted PR leaves A1 pending.
