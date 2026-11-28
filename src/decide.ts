@@ -231,7 +231,13 @@ export function grantFor(
 
 /** The reply to a rejected override. It quotes nothing from the comment but a validated id. */
 export function rejectionReply(commentId: number, reason: string): string {
-  return `**DNR override not applied** (comment ${commentId}): ${reason}`;
+  const clean = reason.replace(/[\r\n]+/g, ' ').trim();
+  return [
+    '> [!WARNING]',
+    `> **DNR override not applied** (comment \`${commentId}\`)`,
+    '>',
+    `> ${clean}`,
+  ].join('\n');
 }
 
 /** Shortcut used before asking GitHub for a permission: non-humans never count. */

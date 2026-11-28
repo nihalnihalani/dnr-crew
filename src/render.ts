@@ -5,7 +5,7 @@ import { ORDERS_DIR } from './orders';
 export const STATUS_MARKER = '<!-- dnr:status -->';
 
 /** Orders whose Playground case ships in the demo bundle (`/play/<sha10>`). */
-export const DEMO_CASES = new Set(['43933a1dca', 'd0e4dd5cdd']);
+export const DEMO_CASES = new Set(['43933a1dca', 'afc44f0957', 'd0e4dd5cdd']);
 
 /** Make order text inert in Markdown: no HTML, no code fences, no mentions, one line. */
 export function inert(s: string): string {
@@ -17,6 +17,11 @@ export function inert(s: string): string {
     .replace(/`/g, "'")
     .replace(/@/g, '@​')
     .slice(0, 400);
+}
+
+/** Escape untrusted text for safe placement inside a GFM table cell. */
+function inertCell(s: string): string {
+  return inert(s).replace(/\|/g, '\\|');
 }
 
 export function orderFileUrl(cfg: BotConfig, baseSha: string, id: string): string {
@@ -35,7 +40,7 @@ export function playgroundUrl(cfg: BotConfig, baseSha: string, id: string): stri
   return `${pg}/orders/view?src=${encodeURIComponent(rawOrderUrl(cfg, baseSha, id))}`;
 }
 
-function linksOf(m: Match, r: Evaluation, cfg: BotConfig): string[] {
+function referenceLinksOf(m: Match, r: Evaluation, cfg: BotConfig): string[] {
   const o = m.order;
   const out: string[] = [];
   if (o) {
@@ -45,14 +50,21 @@ function linksOf(m: Match, r: Evaluation, cfg: BotConfig): string[] {
     const revert =
       o.links.find((l) => l.rel === 'revert')?.url ??
       (o.revert_sha ? `${cfg.serverUrl}/${cfg.repo}/commit/${o.revert_sha}` : null);
-    if (original) out.push(`[original commit](${original})`);
-    if (revert) out.push(`[revert](${revert})`);
-    for (const t of o.tickets) out.push(`[ticket ${inert(t.id)}](${t.url})`);
+    if (original) out.push(`[View original commit](${original})`);
+    if (revert) out.push(`[View revert commit](${revert})`);
+    for (const t of o.tickets) out.push(`[Open ticket ${inert(t.id)}](${t.url})`);
   }
-  out.push(`[order file at ${r.scan.baseSha.slice(0, 10)}](${orderFileUrl(cfg, r.scan.baseSha, m.order_id)})`);
-  const pg = playgroundUrl(cfg, r.scan.baseSha, m.order_id);
-  if (pg) out.push(`[view in the DNR Playground](${pg})`);
+  out.push(`[Read order file at ${r.scan.baseSha.slice(0, 10)}](${orderFileUrl(cfg, r.scan.baseSha, m.order_id)})`);
   return out;
+}
+
+function formatWhere(where: string[]): string {
+  return where.map((w) => (w === 'range' ? 'whole range' : `\`${inertCell(w)}\``)).join(', ');
+}
+
+function matchStatus(m: Match, mode: Evaluation['scan']['mode']): string {
+  if (m.grant) return `Allowed by @${inertCell(m.grant.approver)}`;
+  return mode === 'warn-only' ? 'Advisory' : 'Blocked';
 }
 
 export function renderCheck(r: Evaluation, cfg: BotConfig): { title: string; summary: string; text?: string } {
@@ -67,27 +79,71 @@ export function renderCheck(r: Evaluation, cfg: BotConfig): { title: string; sum
   else if (allowed.length) title = `Allowed by override: ${allowed.map((m) => m.order_id).join(', ')}`;
   else title = 'No reverted change re-applied';
 
-  const lines: string[] = [];
-  lines.push(
-    `Mode \`${r.scan.mode}\` (from \`.dnr/config.json\` at base ${r.scan.baseSha.slice(0, 10)}). Orders from the base ref. Checked ${r.scan.commitsChecked} of ${r.scan.commitsTotal} commit(s) in \`${r.scan.mergeBase.slice(0, 10)}..${r.scan.headSha.slice(0, 10)}\` plus the whole range.`,
-  );
+  const summary: string[] = [
+    '| Check detail | Value |',
+    '| :--- | :--- |',
+    `| Mode | \`${r.scan.mode}\` (from \`.dnr/config.json\` at base \`${r.scan.baseSha.slice(0, 10)}\`) |`,
+    `| Commit range | \`${r.scan.mergeBase.slice(0, 10)}..${r.scan.headSha.slice(0, 10)}\` |`,
+    `| Commits scanned | \`${r.scan.commitsChecked}\` of \`${r.scan.commitsTotal}\` plus whole range |`,
+  ];
   if (r.scan.commitsChecked < r.scan.commitsTotal)
-    lines.push(`Only the newest ${r.scan.commitsChecked} commits were checked one by one; the whole-range check covers the rest.`);
-  if (r.scan.error) lines.push('', `Error: ${inert(r.scan.error)}`, '', 'Re-run the job; the check stays failed until a scan completes.');
+    summary.push(
+      '',
+      '> [!NOTE]',
+      `> Only the newest ${r.scan.commitsChecked} commits were checked individually; the whole-range check covers the rest.`,
+    );
+  if (r.scan.error)
+    summary.push(
+      '',
+      '> [!CAUTION]',
+      `> **Scan failed closed:** ${inert(r.scan.error)}`,
+      '>',
+      '> Re-run the workflow job. The `dnr` check stays failed until a scan completes.',
+    );
   if (pathFail)
-    lines.push(
+    summary.push(
       '',
-      `This pull request changes ${r.protectedChanged.map((p) => `\`${inert(p)}\``).join(', ')}: ${inert(r.protectedRejection as string)}. Only a write-access human maintainer may change these paths. An override cannot lift this rule.`,
+      '> [!CAUTION]',
+      `> **Protected paths changed:** ${r.protectedChanged.map((p) => `\`${inert(p)}\``).join(', ')}`,
+      '>',
+      `> ${inert(r.protectedRejection as string)}. Only a write-access human maintainer may change \`.github/**\` or \`.dnr/**\`. Overrides cannot lift this rule.`,
     );
-  for (const m of r.matches) {
-    lines.push(
+  if (r.matches.length) {
+    summary.push(
       '',
-      `- \`${m.order_id}\` ${m.grant ? `allowed by @${m.grant.approver}` : 'matched'} (edit ${m.edit.toFixed(2)}; in ${m.where.join(', ')})${m.order ? `: ${inert(m.order.reason)}` : ' (order file not found at base)'}`,
+      '### Matched orders',
+      '',
+      '| Order | Status | Edit score | Matched in | Reason |',
+      '| :--- | :--- | ---: | :--- | :--- |',
     );
+    for (const m of r.matches) {
+      const reason = m.order ? inertCell(m.order.reason) : 'Order file not found at base';
+      summary.push(
+        `| \`${m.order_id}\` | ${matchStatus(m, r.scan.mode)} | \`${m.edit.toFixed(2)}\` | ${formatWhere(m.where)} | ${reason} |`,
+      );
+    }
   }
   if (r.scan.relanded.length)
-    lines.push('', `Re-landed (already in history before this PR, warn only): ${r.scan.relanded.join(', ')}`);
-  return { title, summary: lines.join('\n') };
+    summary.push(
+      '',
+      '> [!WARNING]',
+      `> Already re-landed before this pull request (warn only): ${r.scan.relanded.map((x) => `\`${x}\``).join(', ')}.`,
+    );
+
+  if (!r.matches.length) return { title, summary: summary.join('\n') };
+
+  const text: string[] = [];
+  for (const m of r.matches) {
+    text.push(`#### \`${m.order_id}\` (${matchStatus(m, r.scan.mode)})`);
+    text.push('', `> ${m.order ? inert(m.order.reason) : 'The order file was not found at the base ref.'}`);
+    if (m.qualnames.length)
+      text.push('', `- **Symbols:** ${m.qualnames.map((q) => `\`${inert(q)}\``).join(', ')}`);
+    text.push(`${m.qualnames.length ? '' : '\n'}- **References:** ${referenceLinksOf(m, r, cfg).join(', ')}`);
+    const pg = playgroundUrl(cfg, r.scan.baseSha, m.order_id);
+    if (pg) text.push(`- **Interactive view:** [Inspect in DNR Playground](${pg})`);
+    text.push('');
+  }
+  return { title, summary: summary.join('\n'), text: text.join('\n').trimEnd() };
 }
 
 export function renderStatusComment(r: Evaluation, cfg: BotConfig): string {
@@ -95,45 +151,87 @@ export function renderStatusComment(r: Evaluation, cfg: BotConfig): string {
   const head = r.scan.headSha.slice(0, 10);
   const blocked = r.matches.filter((m) => !m.grant);
   const pathFail = r.protectedChanged.length > 0 && r.protectedRejection !== null;
+
   if (r.scan.error) {
-    out.push(`### DNR: the scan did not complete at ${head}`, '', `Error: ${inert(r.scan.error)}`);
+    out.push(
+      `### DNR scan incomplete at \`${head}\``,
+      '',
+      '> [!CAUTION]',
+      `> **Scan failed closed:** ${inert(r.scan.error)}`,
+      '>',
+      '> Re-run the workflow job. The `dnr` check stays failed until a scan completes.',
+    );
   } else if (!r.matches.length && !pathFail) {
-    out.push(`### DNR: no reverted change re-applied at ${head}`);
+    out.push(
+      `### DNR check passed at \`${head}\``,
+      '',
+      `No reverted changes were re-applied across \`${r.scan.commitsChecked}\` of \`${r.scan.commitsTotal}\` commit(s) plus the whole range.`,
+    );
+  } else if (blocked.length) {
+    const noun = blocked.length === 1 ? '1 reverted change' : `${blocked.length} reverted changes`;
+    out.push(
+      r.scan.mode === 'warn-only'
+        ? `### DNR advisory: ${noun} re-applied (warn-only)`
+        : `### DNR blocked merge: ${noun} re-applied`,
+    );
+  } else if (pathFail) {
+    out.push('### DNR blocked merge: protected paths changed');
   } else {
-    const advisory = r.scan.mode === 'warn-only' ? ' (advisory, warn-only mode)' : '';
+    out.push(`### DNR overrides verified at \`${head}\``);
+  }
+
+  if (pathFail) {
     out.push(
-      blocked.length
-        ? `### DNR: this pull request re-applies ${blocked.length === 1 ? 'a reverted change' : `${blocked.length} reverted changes`}${advisory}`
-        : pathFail
-          ? '### DNR: protected paths changed'
-          : `### DNR: matched orders are allowed by override at ${head}`,
+      '',
+      '> [!CAUTION]',
+      `> **Protected paths changed:** ${r.protectedChanged.map((p) => `\`${inert(p)}\``).join(', ')}`,
+      '>',
+      `> ${inert(r.protectedRejection as string)}. Only a write-access human maintainer may change \`.github/**\` or \`.dnr/**\`. The \`dnr\` check fails in every mode and \`/dnr allow\` cannot lift this rule.`,
     );
   }
-  if (pathFail)
-    out.push(
-      '',
-      `**Protected paths.** This pull request changes ${r.protectedChanged.map((p) => `\`${inert(p)}\``).join(', ')}, and ${inert(r.protectedRejection as string)}. Only a human maintainer with write access may change \`.github/**\` or \`.dnr/**\`, so the \`dnr\` check fails whatever the mode. \`/dnr allow\` does not lift this rule.`,
-    );
-  for (const m of r.matches) {
-    out.push('', `#### \`${m.order_id}\` ${m.grant ? '(allowed)' : '(blocked)'}`);
-    if (m.order) out.push('', `> ${inert(m.order.reason)}`);
-    else out.push('', '> The order file was not found at the base ref.');
-    out.push(
-      '',
-      `Matched in ${m.where.map((w) => (w === 'range' ? 'the whole range' : `\`${w}\``)).join(', ')} (edit score ${m.edit.toFixed(2)}${m.qualnames.length ? `; ${m.qualnames.map((q) => `\`${inert(q)}\``).join(', ')}` : ''}).`,
-      '',
-      linksOf(m, r, cfg).join(' · '),
-    );
-    if (m.grant)
-      out.push('', `Allowed by @${m.grant.approver} while the order's files keep the approved content.`);
+
+  if (r.matches.length) {
+    out.push('', '| Order | Status | Matched in | Edit score |', '| :--- | :--- | :--- | ---: |');
+    for (const m of r.matches) {
+      out.push(
+        `| \`${m.order_id}\` | ${matchStatus(m, r.scan.mode)} | ${formatWhere(m.where)} | \`${m.edit.toFixed(2)}\` |`,
+      );
+    }
+
+    for (const m of r.matches) {
+      const state = m.grant ? 'Allowed' : r.scan.mode === 'warn-only' ? 'Advisory' : 'Blocked';
+      out.push('', `#### \`${m.order_id}\` (${state})`);
+      out.push('', `> ${m.order ? inert(m.order.reason) : 'The order file was not found at the base ref.'}`);
+      const details: string[] = [];
+      if (m.qualnames.length)
+        details.push(`- **Symbols:** ${m.qualnames.map((q) => `\`${inert(q)}\``).join(', ')}`);
+      details.push(`- **References:** ${referenceLinksOf(m, r, cfg).join(', ')}`);
+      const pg = playgroundUrl(cfg, r.scan.baseSha, m.order_id);
+      if (pg) details.push(`- **Interactive view:** [Inspect in DNR Playground](${pg})`);
+      if (m.grant)
+        details.push(`- **Override:** Allowed by @${inert(m.grant.approver)} while the order's files keep the approved content.`);
+      out.push('', ...details);
+    }
   }
-  if (blocked.length)
+
+  if (blocked.length) {
     out.push(
       '',
-      `To approve a deliberate re-land, a maintainer with write access who is not the pull request author comments \`/dnr allow ${blocked[0]?.order_id}\` (one order per comment). Comments by bots, GitHub Apps or Crew are ignored.`,
+      '> [!NOTE]',
+      `> **Approve a deliberate re-land:** A write-access human maintainer who is not the pull request author can comment \`/dnr allow ${blocked[0]?.order_id}\` (one order per comment). Comments from bots, GitHub Apps, or Crew are ignored.`,
     );
-  if (r.scan.relanded.length)
-    out.push('', `Already re-landed before this pull request (warn only): ${r.scan.relanded.map((x) => `\`${x}\``).join(', ')}.`);
-  if (cfg.runUrl) out.push('', `<sub>[Workflow run](${cfg.runUrl})</sub>`);
+  }
+
+  if (r.scan.relanded.length) {
+    out.push(
+      '',
+      '> [!WARNING]',
+      `> Already re-landed before this pull request (warn only): ${r.scan.relanded.map((x) => `\`${x}\``).join(', ')}.`,
+    );
+  }
+
+  const footerMeta = `Mode: \`${r.scan.mode}\` at base \`${r.scan.baseSha.slice(0, 10)}\` (${r.scan.commitsChecked}/${r.scan.commitsTotal} commits plus whole range).`;
+  const runLink = cfg.runUrl ? ` [Inspect workflow run](${cfg.runUrl})` : '';
+  out.push('', `<sub>${footerMeta}${runLink}</sub>`);
   return out.join('\n');
 }

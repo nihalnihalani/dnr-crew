@@ -127,18 +127,36 @@ export function verifyGrant(
   return { ok: true, grant: { ...payload, sig } };
 }
 
+/** Escape a value for display inside a Markdown table cell. */
+function safeCell(s: string): string {
+  return s.replace(/[\r\n]+/g, ' ').replace(/`/g, "'").replace(/\|/g, '\\|');
+}
+
 /** The comment body the bot posts for a new grant. */
 export function grantCommentBody(g: SignedGrant): string {
-  const files = g.blobs.map((b) => `\`${b.file}\``).join(', ');
+  const files = g.blobs.map((b) => `\`${safeCell(b.file)}\``).join(', ');
+  const single = g.blobs.length === 1;
   return [
     GRANT_MARKER,
-    `**DNR override recorded.** @${g.approver} allowed \`${g.order_id}\` on this pull request (from comment ${g.comment_id}).`,
+    `### DNR override recorded for \`${g.order_id}\``,
     '',
-    `The \`dnr\` check passes for this order while ${files} keep${g.blobs.length === 1 ? 's' : ''} the content below. Any further change to ${g.blobs.length === 1 ? 'that file' : 'those files'} needs a new \`/dnr allow\`.`,
+    '| Field | Value |',
+    '| :--- | :--- |',
+    `| Order | \`${g.order_id}\` |`,
+    `| Approved by | @${safeCell(g.approver)} (comment \`${g.comment_id}\`) |`,
+    `| Bound ${single ? 'file' : 'files'} | ${files} |`,
+    `| Head commit | \`${safeCell(g.head_sha.slice(0, 10))}\` |`,
+    '',
+    `The \`dnr\` check passes for this order while ${single ? 'the bound file keeps its' : 'the bound files keep their'} approved content. Any further change requires a new \`/dnr allow ${g.order_id}\`.`,
+    '',
+    '<details>',
+    '<summary>Inspect signed grant payload</summary>',
     '',
     '```json',
     JSON.stringify(g, null, 2),
     '```',
+    '',
+    '</details>',
   ].join('\n');
 }
 

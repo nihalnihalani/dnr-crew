@@ -305,35 +305,47 @@ describe('R14: output', () => {
     const body = renderStatusComment(evaluate(matched, facts(), cfg), cfg);
     expect(body).toContain(`\`${SHOP.order_id}\``);
     expect(body).toContain('Totals ignored inactive items and broke refunds.');
-    expect(body).toContain(`[original commit](https://github.com/example/shop/commit/${SHOP.C})`);
-    expect(body).toContain(`[revert](https://github.com/example/shop/commit/${SHOP.R})`);
-    expect(body).toContain('[ticket 1](https://example.invalid/ticket/1)');
+    expect(body).toContain(`[View original commit](https://github.com/example/shop/commit/${SHOP.C})`);
+    expect(body).toContain(`[View revert commit](https://github.com/example/shop/commit/${SHOP.R})`);
+    expect(body).toContain('[Open ticket 1](https://example.invalid/ticket/1)');
     expect(body).toContain(`https://github.com/${REPO}/blob/${SHOP.BASE}/.dnr/orders/${SHOP.order_id}.json`);
     const raw = `https://raw.githubusercontent.com/${REPO}/${SHOP.BASE}/.dnr/orders/${SHOP.order_id}.json`;
-    expect(body).toContain(`https://playground.dnr.invalid/orders/view?src=${encodeURIComponent(raw)}`);
+    expect(body).toContain(`[Inspect in DNR Playground](https://playground.dnr.invalid/orders/view?src=${encodeURIComponent(raw)})`);
     expect(body).toContain(`/dnr allow ${SHOP.order_id}`);
+    expect(body).not.toContain(' · ');
     expect(body).not.toMatch(/localhost|127\.0\.0\.1/);
   });
   it('R14: demo-bundle orders link to their Playground case', () => {
     expect(playgroundUrl(cfg, SHOP.BASE, 'dnr-43933a1dca')).toBe('https://playground.dnr.invalid/play/43933a1dca');
+    expect(playgroundUrl(cfg, SHOP.BASE, 'dnr-afc44f0957')).toBe('https://playground.dnr.invalid/play/afc44f0957');
+    expect(playgroundUrl(cfg, SHOP.BASE, 'dnr-d0e4dd5cdd')).toBe('https://playground.dnr.invalid/play/d0e4dd5cdd');
     expect(playgroundUrl({ ...cfg, playgroundUrl: '' }, SHOP.BASE, 'dnr-43933a1dca')).toBeNull();
   });
   it('R14: the check title names the order; warn-only says advisory', () => {
-    expect(renderCheck(evaluate(matched, facts(), cfg), cfg).title).toBe(`Re-applies a reverted change: ${SHOP.order_id}`);
+    const check = renderCheck(evaluate(matched, facts(), cfg), cfg);
+    expect(check.title).toBe(`Re-applies a reverted change: ${SHOP.order_id}`);
+    expect(check.summary).toContain('| Order | Status | Edit score | Matched in | Reason |');
+    expect(check.text).toContain(`[View original commit](https://github.com/example/shop/commit/${SHOP.C})`);
     expect(renderCheck(evaluate(warnOnly, facts(), cfg), cfg).title).toMatch(/^Advisory/);
     expect(renderCheck(evaluate(clean, facts(), cfg), cfg).title).toBe('No reverted change re-applied');
+    expect(renderCheck(evaluate(clean, facts(), cfg), cfg).text).toBeUndefined();
   });
-  it('R14: order text is inert in the comment', () => {
+  it('R14: order text is inert in the comment and escapes table pipes', () => {
     const hostile = {
       ...matched,
       crossings: matched.crossings.map((c) => ({
         ...c,
-        order: c.order && { ...c.order, reason: '<script>x</script> @everyone ```' },
+        order: c.order && { ...c.order, reason: '<script>x</script> @everyone ``` | break' },
       })),
     };
-    const body = renderStatusComment(evaluate(hostile, facts(), cfg), cfg);
+    const ev = evaluate(hostile, facts(), cfg);
+    const body = renderStatusComment(ev, cfg);
     expect(body).not.toContain('<script>');
     expect(body).not.toContain('@everyone');
     expect(body).not.toContain('```');
+    const check = renderCheck(ev, cfg);
+    expect(check.summary).toContain('\\| break');
+    expect(check.summary).not.toContain('<script>');
+    expect(check.summary).not.toContain('@everyone');
   });
 });
